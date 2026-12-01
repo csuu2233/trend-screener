@@ -1,0 +1,21 @@
+#gridTab {background:transparent;border:1px solid #aab6a7;border-radius:2rem;padding:10px 17px;color:#294637}
+.grid-mode #gridTab {color:white;background:#244b39}
+.grid-mode .category-tab.active {color:#294637;background:transparent}
+.grid-mode :is(.hero,.top-actions,.results,.period-row,.market-tabs,.control-head,#strategyCards) {display:none}
+.grid-mode .strategy-controls {margin:0}
+.grid-mode .controls {padding-bottom:20px}
+#gridPanel {background:#f7f7f0;color:#23382b;padding:clamp(16px,3vw,32px);margin-top:16px;border-radius:14px}
+#gridCards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}
+.grid-heading,.grid-card header {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.grid-heading h2,.grid-heading p {margin:4px 0}
+.grid-card {background:white;border:1px solid #d5dfd1;border-radius:12px;padding:18px;line-height:1.6}
+.grid-card small,#gridStatus {display:block;color:#506758}
+.grid-card h3 {font-size:26px;color:#59665e;margin:14px 0 0}
+.grid-card [data-state=BULL_RANGE]{color:#28714b}.grid-card [data-state=BEAR_RANGE],.grid-card [data-state=DATA_INVALID]{color:#a13d46}.grid-card [data-state=SIDEWAYS]{color:#477086}.grid-card :is([data-state=STRONG_TREND],[data-state=TREND_INVALID]){color:#a25519}
+.grid-card summary {cursor:pointer;font-weight:600;padding:8px 0}
+.grid-card details {border-top:1px solid #dbe4d7;margin-top:12px}
+.grid-card svg {width:100%;height:auto}
+.grid-scroll {overflow:auto}
+.grid-card td,.grid-card th {padding:7px;white-space:normal}
+.category-tabs{flex-wrap:wrap}
+@media(max-width:760px){#gridCards{grid-template-columns:1fr}.grid-heading{align-items:start}.grid-card{padding:12px}}

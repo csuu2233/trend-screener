@@ -7,6 +7,7 @@
   <title>股道选股策略 · 多市场选股器</title>
   <meta name="description" content="股道选股策略覆盖A股、美股与加密市场，展示已确认的趋势结构、次级形态和数据覆盖。">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./grid.css">
 </head>
 <body>
   <div class="app-shell">
@@ -27,7 +28,7 @@
       </section>
 
       <section class="controls" aria-label="筛选条件">
-        <div class="strategy-controls"><div class="category-tabs"><button type="button" class="category-tab active" data-category="trend">中长期趋势跟随</button><button type="button" class="category-tab" data-category="reversion">短中期均值回归</button></div><div id="strategyCards" class="strategy-cards"></div></div>
+        <div class="strategy-controls"><div class="category-tabs"><button type="button" class="category-tab active" data-category="trend">中长期趋势跟随</button><button type="button" class="category-tab" data-category="reversion">短中期均值回归</button><button id="gridTab" type="button" aria-pressed="false">网格趋势过滤</button></div><div id="strategyCards" class="strategy-cards"></div></div>
         <div class="control-head"><div><span class="section-index">01 / MARKET</span><h2>选择市场</h2></div><p id="sourceText">选择市场查看数据源</p></div>
         <div class="market-tabs" role="tablist" aria-label="市场">
           <button class="market-tab active" type="button" data-market="ashare" role="tab" aria-selected="true"><span>A股</span><small>中证1000 + 2000</small></button>
@@ -42,6 +43,12 @@
         </div><div class="search-wrap"><label for="search">搜索</label><input id="search" type="search" placeholder="代码或名称" autocomplete="off"></div></div>
       </section>
 
+      <section id="gridPanel" hidden aria-labelledby="gridHeading">
+        <div class="grid-heading"><div><h2 id="gridHeading">趋势过滤网格 V1.0</h2><p>4H趋势判断 · 1H网格适宜性</p></div><button id="gridRefresh" class="primary-button">刷新行情</button></div>
+        <p>Binance USDT 现货 · 永续合约网格趋势参考 · 北京时间 UTC+8</p>
+        <small id="gridStatus" role="status"></small><div id="gridCards"></div>
+        <p>本模块基于已收盘现货K线进行规则化市场状态识别。策略参数尚未经过完整历史回测，不构成交易指令。</p>
+      </section>
       <section class="results">
         <div class="results-head"><div><span class="section-index">02 / SELECTED</span><h2 id="resultTitle">日池 · 入选标的</h2><p id="periodDesc">日线趋势 / 60分钟确认</p></div><div class="coverage" id="coverage">等待数据</div></div>
         <div id="updateProgress" class="update-progress" hidden><div class="update-progress-head"><strong id="updateProgressTitle">准备更新</strong><span id="updateProgressPercent">0%</span></div><div class="progress-track"><span id="updateProgressBar"></span></div><p id="updateProgressDetail"></p><a id="updateProgressLink" target="_blank" rel="noopener" hidden>查看 GitHub 任务</a></div>
@@ -54,5 +61,6 @@
   </div>
   <dialog id="updateDialog"><form method="dialog"><button class="close" aria-label="关闭">×</button><p class="eyebrow">MANUAL UPDATE</p><h2>运行最新扫描</h2><p>仓库拥有者可使用仅授权本仓库、具备 Actions 写入权限的 GitHub Fine-grained Token。令牌只在本页内存中使用，不会保存。</p><label for="token">GitHub Token</label><input id="token" type="password" autocomplete="off" placeholder="github_pat_…"><label for="updateMarket">扫描市场</label><select id="updateMarket"><option value="all">全部市场</option><option value="ashare">仅 A股</option><option value="us">仅美股</option><option value="crypto">仅加密</option></select><div class="dialog-actions"><button id="openActions" class="subtle-button" type="button">去 Actions 手动运行</button><button id="runUpdate" class="primary-button" type="button">启动更新</button></div><p id="updateMessage" class="dialog-message"></p></form></dialog>
   <script src="./app.js" defer></script>
+  <script type="module" src="./grid-view.mjs"></script>
 </body>
 </html>

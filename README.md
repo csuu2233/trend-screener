@@ -27,3 +27,10 @@ A 股沿用实际生效的行情隔离：近20日平均成交额至少5000万元
 将仓库 Pages 发布源设为 GitHub Actions。推送 main 后由 Publish website 工作流发布 site 目录；Scan markets and publish Pages 工作流按市场定时扫描并发布。网页的“更新数据”按钮可使用仅授权本仓库、具备 Actions 写入权限的 Fine-grained GitHub Token 启动扫描；Token 只保存在当前页面内存中。也可到仓库 Actions → Scan markets and publish Pages → Run workflow 无 Token 手动运行。
 
 GitHub Pages 是静态站点，从点击更新到后台扫描并重新部署有延迟。请以页面显示的生成时间、逐只行情日期与覆盖数量判断新鲜度。本工具只提供候选池，不提供交易指令。
+## 网格趋势过滤 V1.0
+
+在策略分类中进入网格页，浏览器通过 Binance 公开现货接口读取服务器时间及 BTCUSDT、ETHUSDT 的 1H、4H K线。以同一服务器时间为截止点，每个周期取最新已收盘数据，要求至少250根连续K线，允许90秒入库延迟。页面可见时每30分钟更新，可手动刷新。请求失败时只保留带标记的历史读数。
+
+EMA以首个周期的SMA初始化，后续权重为2/(N+1)。ADX(14)对TR、正负DM和DX依次使用Wilder平滑（初始SMA，权重1/14，零分母按0处理）。4H EMA20与EMA50的相对位置和各自相对三根前的变化共同决定方向。ADX>25且连续三个值递增优先提示强趋势，其次检查上一根4H方向是否失效。方向明确且ADX<25时提示同向网格。方向不明、ADX<20且1H EMA50三根累计变化绝对值≤0.10%时提示中性网格，其余等待确认。
+
+参数集中在 site/grid-engine.mjs。执行 `node --test tests/grid.test.mjs` 运行独立模块测试（Node 22）。现货数据仅供永续网格方向参考，参数未经完整回测，页面不连接交易账户。

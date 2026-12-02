@@ -1,7 +1,7 @@
 import {ema, adx, smooth} from './grid-engine.mjs'
 
 export const OPTION_CONFIG=Object.freeze({
-  version:'1.0',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
+  version:'1.1',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
   slopeLookback:3,flatThresholdPct:.20,atrPeriod:14,resistanceLookback:48,
   resistanceBufferATR:.5,nearResistanceATR:1,breakoutLookback:20,
   hvPeriod:20,annualizationDays:365,minIVHVRatio:1,preferredIVHVRatio:1.1,

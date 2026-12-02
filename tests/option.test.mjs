@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {analyzeTrend,classifyTrend,DAY,HOUR} from '../site/option-engine.mjs'
 import {recommendCoveredCall,premium,coveredContracts} from '../site/option-plan.mjs'
 import {mergeChain,optionClient} from '../site/option-market.mjs'
+import {buildOptionAction,optionPrice,settlementLossETH} from '../site/option-action.mjs'
 
 const now=Date.UTC(2026,11,2,12)
 function bars(step,phase=0,clock=now){
@@ -16,7 +17,8 @@ const market={dailyBars:bars(DAY),fourHourBars:bars(4*HOUR),hourlyBars:bars(HOUR
 const date=ts=>new Date(ts).toISOString()
 const calendar={verifiedAt:date(now-1000),verifiedUntil:date(now+DAY),coverageUntil:date(now+20*DAY),events:[]}
 const call={id:'verified-call',type:'C',strike:110,expiry:now+10*DAY,delta:.15,bid:.005,ask:.0055,
-  bidSize:100,contractETH:.1,forward:100,iv:.55,greeksTime:now,quoteTime:now}
+  bidSize:100,contractETH:.1,forward:100,iv:.55,greeksTime:now,quoteTime:now,tickSize:'0.0001',lotSize:1,minSize:1,
+  bands:[{minPx:'0',maxPx:'0.005',tickSz:'0.0001'},{minPx:'0.005',maxPx:'1',tickSz:'0.0005'}]}
 const atm={...call,id:'atm',type:'P',strike:100,iv:.5}
 const rec=(extra={})=>recommendCoveredCall({...market,eventCalendar:calendar,optionChain:[call,atm],...extra})
 test('trend states, risk priority and timeframe conflict',()=>{
@@ -83,4 +85,50 @@ test('OKX restriction preserves Binance trend data using one request per interva
     assert.equal(output.dailyBars.length,250);assert.equal(output.optionChain,undefined)
   })
   assert.equal(paths.filter(p=>p==='/api/v3/klines').length,3)
+})
+
+test('action plan covers waiting, strong trends, rebound, IV and actual screening counts',()=>{
+  const action=p=>buildOptionAction({...market,plan:p,eventCalendar:calendar})
+  for(const [status,expected] of [['WAIT_TREND','WAIT_TREND'],['WAIT_EVENT','WAIT_EVENT'],
+    ['WAIT_VOLATILITY','WAIT_IV'],['NO_CONTRACT','WAIT_CONTRACT'],['DATA_INVALID','REFRESH']]){
+    const plan={status,trend:{state:'SIDEWAYS',hv:.55}}
+    const result=action(plan)
+    assert.equal(result.action,expected)
+    assert.ok(result.nextAction)
+  }
+  for(const state of ['STRONG_BULL','STRONG_BEAR'])
+    assert.equal(action({status:'WAIT_TREND',trend:{state}}).action,'PAUSE')
+  const rebound=action(rec({fourHourBars:bars(4*HOUR,5),indexPrice:100}))
+  assert.equal(rebound.action,'WAIT_PRICE')
+  assert.equal(rebound.entryConditions.rebound.upper,104)
+  assert.ok(rebound.entryConditions.rebound.changePct>0)
+  const missed=rec({optionChain:[{...call,delta:.23},atm]})
+  assert.equal(missed.diagnostics.length,8)
+  assert.deepEqual(missed.diagnostics.find(d=>d.name==='Delta'),
+    {name:'Delta',required:'0.1–0.2',before:1,after:0,actual:'0.23'})
+  const iv=action(rec({optionChain:[call,{...atm,iv:.3}]}))
+  assert.equal(iv.action,'WAIT_IV')
+  assert.equal(iv.entryConditions.minimumIV,iv.entryConditions.hv)
+})
+
+test('limit precision, lot sizing, take profit and stale/public account boundaries',()=>{
+  const plan=rec()
+  const action=(overrides={})=>buildOptionAction({...market,plan,eventCalendar:calendar,...overrides})
+  assert.equal(optionPrice(call,.0051),null)
+  assert.equal(optionPrice(call,.0059,true),.0055)
+  assert.equal(optionPrice(call,.00005,true),null)
+  assert.equal(optionPrice({...call,bands:[]},.005),null)
+  const ready=action({availableETH:.99})
+  assert.equal(ready.action,'SELL_CALL')
+  assert.equal(ready.order.contracts,9)
+  assert.equal(ready.income.contracts,10)
+  assert.equal(ready.takeProfit.price,.002)
+  assert.equal(action({plan:{...plan,selected:{...plan.selected,bidSize:2}}}).order.depthLimited,true)
+  assert.equal(action({plan:rec({eventCalendar:null})}).action,'WAIT_VERIFICATION')
+  assert.equal(action({plan:{...plan,selected:{...plan.selected,bands:[]}}}).action,'WAIT_VERIFICATION')
+  assert.equal(action({serverTime:now+120001}).action,'REFRESH')
+  assert.equal(action().exitConditions.holdingDelta,null)
+  assert.equal(action({holdingId:'actual',optionChain:[{...call,id:'actual',delta:.30}]}).exitConditions.deltaRisk,true)
+  assert.equal(settlementLossETH(1,100,125),.2)
+  assert.equal(settlementLossETH(1,100,100),0)
 })

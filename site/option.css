@@ -14,4 +14,9 @@
 .option-guide{margin-top:18px;font-size:13px;line-height:1.7}
 .option-guide summary{cursor:pointer;font-weight:650}
 #optionCopyFallback{width:100%;min-height:7rem}
+.option-tools{display:flex;flex-wrap:wrap;gap:8px}
+.option-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;margin:12px 0}
+.option-inputs label{display:grid;gap:4px}
+.option-inputs input{width:100%;min-width:0;padding:7px;border:1px solid #ced9cf;border-radius:6px}
+#optionResult article:first-child{grid-column:1/-1}
 @media(max-width:760px){#optionResult{grid-template-columns:1fr}}

@@ -1,4 +1,4 @@
-import {generateAutoPlan} from './grid-auto-plan.mjs'
+import {generateAutoPlan} from './grid-auto-plan.mjs?v=1.1.1-risk'
 import {displayNumber} from './grid-plan.mjs'
 
 const directionNames = {LONG:'做多', SHORT:'做空', NEUTRAL:'中性'}
@@ -13,9 +13,9 @@ export function executionCard() {
 }
 
 export function recommendationFields(plan) {
-  if (!['READY_FOR_REVIEW','WAIT_PRICE'].includes(plan.launchStatus)) return null
+  if (!plan.marketSuitable) return null
   const {recommendation:r,executionSettings:settings} = plan
-  const waiting=plan.launchStatus==='WAIT_PRICE'
+  const waiting=settings.trigger.mode==='WAIT_PRICE'
   const price=value=>displayNumber(value)+' USDT'
   const exits=settings.variants.PRICE.fields.map(([label,value])=>[
     ({止盈:'止盈价格',止损:'止损价格',上方终止价:'停止最高价格',下方终止价:'停止最低价格'})[label],price(value)
@@ -43,16 +43,33 @@ export function renderExecution(root,row,spotValid) {
     return null
   }
   const spot=plan.dataStatus==='SPOT_REFERENCE'
-  const waiting=plan.launchStatus==='WAIT_PRICE'
+  const waiting=plan.executionSettings.trigger.mode==='WAIT_PRICE'
+  const risk=plan.riskEstimate
+  const rejected=!risk.passed
   const source=spot?'现货参考参数 · 合约行情不可用，按现货收盘价估算。':'网格触发及委托价格止盈止损均以标记价格为准。'
-  const reason=waiting?'价格位置暂不合适。到达触发价格后须重新确认趋势。':'当前价格位置、趋势和估算风险通过校验。'
+  const reason=waiting?'价格位置暂不合适。到达触发价格后须重新确认趋势。':
+    rejected?'价格位于适宜区间，仍需重新校验资金风险。':'当前价格位置、趋势和估算风险通过校验。'
   const rationale='区间来自'+plan.recommendation.source+'，网格间距已校验波动率和成本。'+reason
   const review='强平价格及最低投入额请在币安复核。'
-  result.innerHTML='<dl class="grid-recommendation">'+fields.map(([label,value])=>
+  const money=value=>displayNumber(Math.round(value*10000)/10000)+' USDT'
+  const riskDetails=rejected?[
+    ['估算最低投入金额',money(risk.minimumInvestment)],
+    ['估算压力损失',money(risk.stressLoss)],
+    ['当前风险预算',money(risk.budget)],
+    ['当前实验本金',money(risk.capital)]
+  ]:[]
+  if (rejected&&risk.investment>risk.capital&&risk.minimumInvestment<=risk.capital)
+    riskDetails.push(['估算方案投入',money(risk.investment)])
+  const headline='行情适合网格，但当前资金风险条件未通过'
+  const summary=rejected?'<p><strong>'+headline+'</strong></p>'+
+    '<ul>'+risk.failures.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':''
+  result.innerHTML=summary+'<dl class="grid-recommendation">'+[...fields,...riskDetails].map(([label,value])=>
     '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'+
     '<p>'+esc(rationale)+'</p><small>'+esc(source+' '+review)+'</small>'
-  return [root.dataset.symbol+' · '+(spot?'现货参考参数':waiting?'等待观察参数':'待币安复核参数'),
-    ...fields.map(([name,value])=>name+' '+value),rationale,source,review].join('\n')
+  const title=rejected?'风险未通过 · 仅供参考':spot?'现货参考参数':waiting?'等待观察参数':'待币安复核参数'
+  return [root.dataset.symbol+' · '+title,
+    ...(rejected?[headline,...risk.failures]:[]),
+    ...[...fields,...riskDetails].map(([name,value])=>name+' '+value),rationale,source,review].join('\n')
 }
 
 export async function copyExecution(root,value) {

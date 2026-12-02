@@ -37,7 +37,8 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   const direction=directions[state]
   const futures=usable(futuresBars1h,config.atrPeriod+1)&&usable(futuresBars4h,5)&&!!quote
   const market=futures?'FUTURES':'SPOT_REFERENCE'
-  const response={marketState:state,dataStatus:market,accountVerification:'待币安复核',recommendation:null,executionSettings:null,riskEstimate:null}
+  const response={marketState:state,marketSuitable:false,dataStatus:market,accountVerification:'待币安复核',
+    recommendation:null,executionSettings:null,riskEstimate:null}
   const result=(launchStatus,reason,extra={})=>({...response,launchStatus,reasons:[reason],...extra})
   const bars=futures?futuresBars1h:spotBars?.hourly
   const fourHour=futures?futuresBars4h:spotBars?.fourHour
@@ -91,16 +92,18 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
           const orderQty= Math.max(minimum,roundToTick(cap,stepSize,'down'))
           const stressLoss=orderQty*count*lossPerUnit
           const investment=Math.ceil(orderQty*count*upper/leverage*100)/100
+          const minimumInvestment=Math.ceil(minimum*count*upper/leverage*100)/100
           const riskOK=investment<=capital&&stressLoss<=budget
           const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count+
             (gridMode==='ARITHMETIC'?.025:0)
-          plans.push({lower,upper,source,count,gridMode,net,leverage,investment,orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
+          plans.push({lower,upper,source,count,gridMode,net,leverage,investment,minimumInvestment,
+            orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
         }
       }
     }
   }
   const best=plans.sort((a,b)=>Number(b.riskOK)-Number(a.riskOK)||Number(b.ready)-Number(a.ready)||a.rank-b.rank||a.leverage-b.leverage)[0]
-  if(!best)return result('RISK_REJECTED','没有同时满足区间、网格间距和每格净收益门槛的候选')
+  if(!best)return result('WAIT_MARKET','没有同时满足区间、网格间距和每格净收益门槛的候选')
   const {stops,trigger}=best
   const profit=budget*riskRewardTarget
   const variants={PRICE:{unit:'USDT 价格',fields:stops.fields},
@@ -121,10 +124,19 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   const recommendation={...best,direction,atr,market,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
   const executionSettings={...EXECUTION_CONFIG,trigger:{...trigger,executable},mode,variants,stopType:config.stopType,
     priceBasis:futures?'FUTURES':'SPOT_CLOSE',capital}
-  const reason=status==='RISK_REJECTED'?(best.riskOK?'手填账户条件未通过复核':'最小订单所需投入或估算压力损失超预算'):
+  const riskFailures=[
+    best.minimumInvestment>capital?'估算最低投入金额高于当前实验本金':null,
+    best.minimumInvestment<=capital&&best.investment>capital?'估算方案投入高于当前实验本金':null,
+    best.stressLoss>budget?'估算压力损失高于当前风险预算':null,
+    accountRejected?'账户复核条件未通过':null
+  ].filter(Boolean)
+  const reason=status==='RISK_REJECTED'?'行情适合网格，但当前资金风险条件未通过':
     status==='WAIT_PRICE'?'等待参考价格到位并重新校验趋势和风险':'价格位置与估算风险通过，待币安账户复核'
   return result(status,futures?reason:'非合约执行方案，仅供现货参考。'+reason,{
-    recommendation,executionSettings,riskEstimate:{budget,stressLoss:best.stressLoss},
+    marketSuitable:true,recommendation,executionSettings,riskEstimate:{
+      passed:status!=='RISK_REJECTED',capital,budget,minimumInvestment:best.minimumInvestment,
+      investment:best.investment,stressLoss:best.stressLoss,failures:riskFailures
+    },
     accountVerification:!futures?'待合约行情及币安账户复核':accountRejected?'手填条件未通过':
       verified?'手填条件通过，待币安最终确认':'待币安复核'
   })

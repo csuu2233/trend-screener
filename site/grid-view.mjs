@@ -1,7 +1,7 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
 import {marketClient,refreshControl,hour} from './grid-market.mjs'
 import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs'
-import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs'
+import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=1.1.1-risk'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
 const time=value=>value?new Date(value+8*3600000).toISOString().slice(0,19).replace('T',' '):'—'

@@ -52,7 +52,7 @@ export function optionClient(fetcher=fetch,now=Date.now) {
     return {serverTime,optionChain,indexPrice:number(benchmark?.idxPx),indexTime:number(benchmark?.ts),okxReceived:now()}
   }
   return {get retryAt(){return Math.max(spot.retryAt,waitUntil)},async load(receive) {
-    const calendar=fetcher('./events.json',{cache:'no-cache',signal:AbortSignal.timeout(5000)})
+    const calendar=fetcher('./events.json',{signal:AbortSignal.timeout(15000)})
       .then(r=>r.ok?r.json():null).catch(()=>null)
     const [candles,options,eventCalendar]=await Promise.all([
       spot.barsFor('ETHUSDT',[['1d',DAY],['4h',4*HOUR],['1h',HOUR]])

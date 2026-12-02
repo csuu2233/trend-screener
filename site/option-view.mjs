@@ -1,6 +1,6 @@
 import {OPTION_CONFIG as c,HOUR,DAY} from './option-engine.mjs'
 import {recommendCoveredCall,fresh} from './option-plan.mjs'
-import {optionClient} from './option-market.mjs'
+import {optionClient} from './option-market.mjs?v=1.0-calendar'
 import {refreshControl} from './grid-market.mjs?v=eth-option-1'
 
 const el=id=>document.getElementById(id)
@@ -33,7 +33,7 @@ function paint(rows,info) {
   el('optionStatus').textContent=(info.busy?'正在获取行情 · ':'')+'上次请求 '+time(info.requested)+' · 下次刷新 '+time(info.next)+'（北京时间）'
   const error=row.error||row.optionError
   const eventLabel=event.nearby.length?event.nearby.map(e=>e.name+' '+time(Date.parse(e.at))).join('、'):
-    event.covered?'已核验时段内无已知事件':'事件风险待核验'
+    event.covered?(selected?'该合约存续期内无已知事件':'未来24小时无已知事件'):'事件风险待核验'
   const reference=!Number.isFinite(plan.indexPrice)&&Number.isFinite(plan.minStrike)
   copyText=''
   copy.hidden=true

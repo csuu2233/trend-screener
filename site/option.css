@@ -1,0 +1,17 @@
+#optionTab{background:transparent;border:1px solid #aab6a7;border-radius:2rem;padding:10px 17px;color:#294637}
+.option-mode #optionTab{background:#244b39;color:#fff}
+.option-mode .category-tab.active{color:#294637;background:transparent}
+.option-mode :is(.hero,.top-actions,.results,.period-row,.market-tabs,.control-head,#strategyCards){display:none}
+.option-mode .strategy-controls{margin:0}
+.option-mode .controls{padding-bottom:20px}
+#optionPanel{background:#f7f7f0;color:#23382b;padding:clamp(16px,3vw,32px);margin-top:16px;border-radius:14px}
+#optionResult{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:14px}
+#optionResult h3{margin:0;color:#294637}
+.option-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;font-size:13px}
+.option-stats>div{padding:6px 0;border-bottom:1px solid #dbe4d7}
+.option-stats dt{color:#506758}
+.option-stats dd{margin:0;font-weight:650;overflow-wrap:anywhere}
+.option-guide{margin-top:18px;font-size:13px;line-height:1.7}
+.option-guide summary{cursor:pointer;font-weight:650}
+#optionCopyFallback{width:100%;min-height:7rem}
+@media(max-width:760px){#optionResult{grid-template-columns:1fr}}

@@ -1,0 +1,37 @@
+{
+  "verifiedAt": "2026-12-02T08:00:00Z",
+  "verifiedUntil": "2026-12-09T08:00:00Z",
+  "coverageUntil": "2026-12-31T23:59:59Z",
+  "coverageSources": [
+    "https://www.federalreserve.gov/newsevents/2026-december.htm",
+    "https://www.bls.gov/schedule/2026/12_sched.htm",
+    "https://www.bea.gov/news/schedule/",
+    "https://blog.ethereum.org/2026/12/01/glamsterdam-hoodi-reschedule"
+  ],
+  "events": [
+    {
+      "name": "美国非农就业数据",
+      "at": "2026-12-04T13:30:00Z",
+      "source": "https://www.bls.gov/schedule/2026/12_sched.htm",
+      "verifiedAt": "2026-12-02T08:00:00Z"
+    },
+    {
+      "name": "FOMC 利率决议",
+      "at": "2026-12-09T19:00:00Z",
+      "source": "https://www.federalreserve.gov/newsevents/2026-december.htm",
+      "verifiedAt": "2026-12-02T08:00:00Z"
+    },
+    {
+      "name": "美国 CPI",
+      "at": "2026-12-10T13:30:00Z",
+      "source": "https://www.bls.gov/schedule/2026/12_sched.htm",
+      "verifiedAt": "2026-12-02T08:00:00Z"
+    },
+    {
+      "name": "美国核心 PCE",
+      "at": "2026-12-23T13:30:00Z",
+      "source": "https://www.bea.gov/news/schedule/",
+      "verifiedAt": "2026-12-02T08:00:00Z"
+    }
+  ]
+}

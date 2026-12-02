@@ -98,7 +98,7 @@ function activate(on){
 tab.onclick=()=>activate(true)
 refresh.onclick=control.refresh
 document.querySelector('.category-tabs').addEventListener('click',event=>{
-  const button=event.target.closest('[data-category]')
+  const button=event.target.closest('[data-category],#optionTab')
   if (!button||panel.hidden) return
   activate(false)
   if(button.classList.contains('active')) event.stopPropagation()

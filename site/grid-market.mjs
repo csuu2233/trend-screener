@@ -32,7 +32,13 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000) {
     if (!response.ok) throw Error('行情请求失败 HTTP '+response.status)
     return response.json()
   }
-  return {get retryAt(){return retryAt}, metadata(symbols){
+  return {get retryAt(){return retryAt}, async barsFor(symbol,intervals){
+    const {serverTime}=await request('/time')
+    if (!Number.isSafeInteger(serverTime) || Math.abs(now()-serverTime)>300000) throw Error('行情服务器时间异常')
+    const bars=await Promise.all(intervals.map(async ([interval,step])=>closed(await request('/klines?'+new URLSearchParams({
+      symbol,interval,endTime:serverTime,limit:c.candleLimit})),step,serverTime)))
+    return {serverTime,bars}
+  }, metadata(symbols){
     return request('/exchangeInfo?'+new URLSearchParams({symbols:JSON.stringify(symbols)}))
   }, async load(receive) {
     const {serverTime}=await request('/time')
@@ -47,7 +53,8 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000) {
     }))
   }}
 }
-export function refreshControl({client,visible,paint,now=Date.now,schedule=setTimeout,cancel=clearTimeout}) {
+export function refreshControl({client,visible,paint,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
+  symbols=c.symbols,interval=c.refreshIntervalMs}) {
   const rows={}, info={busy:false,requested:0,next:0}
   let active=false,timer
   function update(symbol,result) {
@@ -58,7 +65,7 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
   function arm() {
     cancel(timer)
     if (!active || !visible() || info.busy) return
-    info.next=Math.max(client.retryAt||0,info.requested+c.refreshIntervalMs)
+    info.next=Math.max(client.retryAt||0,info.requested+interval)
     timer=schedule(refresh,Math.max(0,info.next-now()))
     paint(rows,info)
   }
@@ -67,7 +74,7 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
     cancel(timer)
     Object.assign(info,{busy:true,requested:now(),next:0})
     paint(rows,info)
-    try {await client.load(update)} catch(e){for(const symbol of c.symbols) update(symbol,{error:e.message})}
+    try {await client.load(update)} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
     finally {info.busy=false;paint(rows,info);arm()}
   }
   return {refresh,activate(on){active=on;arm()}}

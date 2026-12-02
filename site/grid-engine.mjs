@@ -84,5 +84,6 @@ export function analyze(h,f) {
     ...Object.fromEntries(Object.entries(lines).map(([k,v])=>[k,v.at(i-60)]))}))
   return {...classifyGrid(metrics),metrics,price:h.at(-1).close,ends:[h.at(-1).end,f.at(-1).end],
     hourlyBars:h.map(({high,low,close})=>({high,low,close})),
+    fourHourBars:f.map(({high,low,close})=>({high,low,close})),
     h:chart(h,{EMA50:hourly}), f:chart(f,{EMA20:fast,EMA50:slow}), strength:strength.slice(-60)}
 }

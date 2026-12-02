@@ -1,4 +1,5 @@
 import {positive} from './grid-risk.mjs'
+import {closed,hour} from './grid-market.mjs'
 const base='https://fapi.binance.com'
 export const quoteMaxAge=2*60*1000
 const metadataTTL=24*60*60*1000
@@ -13,7 +14,14 @@ export function validatedQuote(last,mark,tickSize,now) {
   return {lastPrice,markPrice,tickSize,funding,expiresAt:Math.min(...times)+quoteMaxAge,at:Math.max(...times)}
 }
 
-export function futuresClient(fetcher=fetch, now=Date.now) {
+export function instrumentRules(contract) {
+  const filter=type=>contract?.filters.find(f=>f.filterType===type)
+  const minimum=filter('MIN_NOTIONAL')??filter('NOTIONAL')
+  return {tickSize:filter('PRICE_FILTER')?.tickSize,stepSize:filter('LOT_SIZE')?.stepSize,
+    minQty:Number(filter('LOT_SIZE')?.minQty),minNotional:Number(minimum?.notional??minimum?.minNotional)}
+}
+
+export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false) {
   let info, infoExpires=0, retryAt=0
   async function request(path) {
     let res
@@ -44,21 +52,36 @@ export function futuresClient(fetcher=fetch, now=Date.now) {
     if(now()<retryAt) throw Error('币安合约接口暂不可用，等待下次刷新')
     const marks=await request('/fapi/v1/premiumIndex')
     const [lasts,contracts]=await Promise.all([request('/fapi/v2/ticker/price'),metadata()])
-    return Object.fromEntries(symbols.map(symbol=>{
+    return Object.fromEntries(await Promise.all(symbols.map(async symbol=>{
       try {
         const last=lasts.find(x=>x.symbol===symbol), mark=marks.find(x=>x.symbol===symbol)
-        const tick=contracts.find(x=>x.symbol===symbol)?.filters.find(x=>x.filterType==='PRICE_FILTER')?.tickSize
-        return [symbol,{quote:validatedQuote(last,mark,tick,now())}]
+        const exchangeRules=instrumentRules(contracts.find(x=>x.symbol===symbol))
+        const quote=validatedQuote(last,mark,exchangeRules.tickSize,now())
+        const result={quote,exchangeRules}
+        if(includeBars) {
+          const cutoff=Math.min(last.time,mark.time)
+          const bars=(interval,step)=>request('/fapi/v1/klines?'+new URLSearchParams({symbol,interval,endTime:cutoff,limit:300}))
+            .then(rows=>closed(rows,step,cutoff))
+          try {[result.futuresBars1h,result.futuresBars4h]=await Promise.all([bars('1h',hour),bars('4h',4*hour)])}
+          catch(error){result.futuresBarsError=error.message}
+        }
+        return [symbol,result]
       } catch(error){return [symbol,{quoteError:error.message}]}
-    }))
+    })))
   }}
 }
-export function withFutures(spot,futures,symbols) {
+export function withFutures(spot,futures,symbols,spotRules) {
+  let cache
   return {get retryAt(){return spot.retryAt}, async load(receive) {
     const contract=futures.load(symbols).catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
     const spotRows={}
     await spot.load((symbol,row)=>{spotRows[symbol]=row})
     const quotes=await contract
-    for (const symbol of symbols) receive(symbol,{...spotRows[symbol],...quotes[symbol]})
+    if(spotRules&&symbols.some(s=>spotRows[s]?.data&&!quotes[s]?.futuresBars1h)) {
+      if (!cache || cache.expires<=Date.now()) {
+        try{cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}}catch{cache=null}
+      }
+    }
+    for (const symbol of symbols) receive(symbol,{...spotRows[symbol],...quotes[symbol],spotRules:cache?.data[symbol]})
   }}
 }

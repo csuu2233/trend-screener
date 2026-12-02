@@ -32,7 +32,9 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000) {
     if (!response.ok) throw Error('行情请求失败 HTTP '+response.status)
     return response.json()
   }
-  return {get retryAt(){return retryAt}, async load(receive) {
+  return {get retryAt(){return retryAt}, metadata(symbols){
+    return request('/exchangeInfo?'+new URLSearchParams({symbols:JSON.stringify(symbols)}))
+  }, async load(receive) {
     const {serverTime}=await request('/time')
     if (!Number.isSafeInteger(serverTime) || Math.abs(now()-serverTime)>300000) throw Error('行情服务器时间异常')
     await Promise.all(c.symbols.map(async symbol=>{

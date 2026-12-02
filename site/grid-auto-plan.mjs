@@ -1,0 +1,124 @@
+import {EXECUTION_CONFIG,buildTrigger,directions} from './grid-plan.mjs'
+import {priceStops,positive,roundToTick} from './grid-risk.mjs'
+import {smooth} from './grid-engine.mjs'
+
+export const AUTO_PLAN_DEFAULTS = Object.freeze({
+  capital:300,maxLossPct:5,riskRewardTarget:1.5,preferredLeverage:2,maxLeverage:3,atrPeriod:14,
+  rangeLookbacks:Object.freeze([24,48,72]),rangeBufferATR:.25,stopBufferATR:.75,targetSpacingATR:.5,
+  minSpacingATR:.25,maxSpacingATR:1,minRangeATR:4,maxRangeATR:16,minGridCount:4,maxGridCount:60,
+  minNetGridProfitPct:.20,makerFee:.0002,takerFee:.0005,slippageRate:.0005,
+  stopMode:'AUTO',triggerType:'MARK_PRICE',stopType:'MARK_PRICE'
+})
+const entryZones={LONG:[.15,.55],SHORT:[.45,.85],NEUTRAL:[.30,.70]}
+const usable=(bars,min)=>Array.isArray(bars)&&bars.length>=min&&bars.every(b=>
+  [b.high,b.low,b.close].every(positive)&&b.low<=b.close&&b.high>=b.close)
+
+function ranges(hourly,fourHour,lookbacks,price) {
+  const candidates=lookbacks.filter(n=>hourly.length>=n).map(n=>{
+    const window=hourly.slice(-n)
+    return [Math.min(...window.map(b=>b.low)),Math.max(...window.map(b=>b.high)),n+'根 1H 高低点']
+  })
+  if (usable(fourHour,5)) {
+    let support,resistance
+    for(let i=fourHour.length-3;i>=2;i--) {
+      const b=fourHour[i], adjacent=fourHour.slice(i-2,i+3).filter((_,k)=>k!==2)
+      if(support==null&&b.low<price&&adjacent.every(a=>a.low>b.low))support=b.low
+      if(resistance==null&&b.high>price&&adjacent.every(a=>a.high<b.high))resistance=b.high
+      if(support!=null&&resistance!=null)break
+    }
+    if(support!=null&&resistance!=null)candidates.push([support,resistance,'4H 双侧确认摆动点'])
+  }
+  return candidates
+}
+
+export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,exchangeRules,preferences={},account={}}) {
+  const config={...AUTO_PLAN_DEFAULTS,...preferences}
+  const {capital,maxLossPct,riskRewardTarget}=config
+  const direction=directions[state]
+  const futures=usable(futuresBars1h,config.atrPeriod+1)&&usable(futuresBars4h,5)&&!!quote
+  const market=futures?'FUTURES':'SPOT_REFERENCE'
+  const response={marketState:state,dataStatus:market,accountVerification:'待币安复核',recommendation:null,executionSettings:null,riskEstimate:null}
+  const result=(launchStatus,reason,extra={})=>({...response,launchStatus,reasons:[reason],...extra})
+  const bars=futures?futuresBars1h:spotBars?.hourly
+  const fourHour=futures?futuresBars4h:spotBars?.fourHour
+  const rules=futures?exchangeRules:spotBars?.rules
+  const basis=type=>futures?(type==='LATEST_PRICE'?quote.lastPrice:quote.markPrice):bars?.at(-1)?.close
+  const price=basis(config.triggerType), stopReference=basis(config.stopType)
+  if(state==='DATA_INVALID'||!usable(bars,config.atrPeriod+1)||!rules||
+      ![price,stopReference,Number(rules.tickSize),Number(rules.stepSize),rules.minQty,rules.minNotional].every(positive))
+    return result('DATA_INVALID','缺少有效K线、价格或交易步长，无法计算')
+  if(!direction)return result('WAIT_MARKET','市场状态不允许启动网格')
+  if(![capital,maxLossPct,riskRewardTarget,config.preferredLeverage,config.maxLeverage].every(positive)||maxLossPct>100)
+    return result('RISK_REJECTED','检查本金、风险预算和杠杆配置')
+  const trueRanges=bars.slice(1).map((b,i)=>Math.max(b.high-b.low,Math.abs(b.high-bars[i].close),Math.abs(b.low-bars[i].close)))
+  const atr=smooth(trueRanges,config.atrPeriod,1/config.atrPeriod).at(-1)
+  if(!positive(atr))return result('DATA_INVALID','ATR 无效，无法计算')
+  const {tickSize,stepSize,minQty,minNotional}=rules
+  const budget=capital*maxLossPct/100
+  const fees=2*config.makerFee+2*config.slippageRate
+  const closeCosts=2*(config.takerFee+config.slippageRate)
+  const plans=[]
+  for(const [support,resistance,source] of ranges(bars,fourHour,config.rangeLookbacks,price)) {
+    const lower=roundToTick(support-config.rangeBufferATR*atr,tickSize,'down')
+    const upper=roundToTick(resistance+config.rangeBufferATR*atr,tickSize,'up')
+    const width=upper-lower
+    if(!(lower<price&&price<upper&&width>=config.minRangeATR*atr&&width<=config.maxRangeATR*atr))continue
+    const position=(price-lower)/width
+    const [min,max]=entryZones[direction]
+    const ready=position>=min&&position<=max
+    const trigger=buildTrigger({state,markPrice:price,lower,upper,tickSize,
+      launchStatus:ready?'READY_FOR_REVIEW':'WAIT_PRICE',dataValid:true,priceType:config.triggerType})
+    if(trigger.mode==='WAIT')continue
+    const stops=priceStops({lower,upper,atr,tickSize,reference:stopReference,trigger:trigger.price,direction,buffer:config.stopBufferATR})
+    if(!stops.valid)continue
+    const lowStress=stops.bottom-atr,highStress=stops.top+atr
+    if(lowStress<=0)continue
+    const lossPerUnit=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+highStress*closeCosts
+    for(let count=config.minGridCount;count<=config.maxGridCount;count++) {
+      const levels=Array.from({length:count+1},(_,i)=>roundToTick(lower*(upper/lower)**(i/count),tickSize))
+      const gaps=levels.slice(1).map((v,i)=>v-levels[i])
+      if(Math.min(...gaps)<config.minSpacingATR*atr||Math.max(...gaps)>config.maxSpacingATR*atr)continue
+      const net=Math.min(...levels.slice(1).map((v,i)=>(v-levels[i])/v-fees))*100
+      if(net<config.minNetGridProfitPct)continue
+      const minimum=roundToTick(Math.max(minQty,minNotional/lower),stepSize,'up')
+      for(let leverage=Math.min(3,Math.floor(config.preferredLeverage),Math.floor(config.maxLeverage));leverage>=1;leverage--) {
+        const cap=Math.min(capital*leverage/upper,budget/lossPerUnit)/count
+        const orderQty= Math.max(minimum,roundToTick(cap,stepSize,'down'))
+        const stressLoss=orderQty*count*lossPerUnit
+        const investment=Math.ceil(orderQty*count*upper/leverage*100)/100
+        const riskOK=investment<=capital&&stressLoss<=budget
+        const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count
+        plans.push({lower,upper,source,count,net,leverage,investment,orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
+      }
+    }
+  }
+  const best=plans.sort((a,b)=>Number(b.riskOK)-Number(a.riskOK)||Number(b.ready)-Number(a.ready)||a.rank-b.rank||a.leverage-b.leverage)[0]
+  if(!best)return result('RISK_REJECTED','没有同时满足区间、网格间距和每格净收益门槛的候选')
+  const {stops,trigger}=best
+  const profit=budget*riskRewardTarget
+  const variants={PRICE:{unit:'USDT 价格',fields:stops.fields},
+    PNL:{unit:'USDT',fields:[['止盈',profit],['止损',budget]]},
+    ROI:{unit:'%',fields:[['止盈',profit/capital*100],['止损',maxLossPct]]}}
+  const mode=Object.hasOwn(variants,config.stopMode)?config.stopMode:'PRICE'
+  const expectedAccount=[account.minimum,account.feePct,...(direction!=='SHORT'?[account.low]:[]),...(direction!=='LONG'?[account.high]:[])]
+  const verified=expectedAccount.every(x=>Number.isFinite(x)&&x>=0)&&
+    positive(account.minimum)&&(direction==='SHORT'||positive(account.low))&&(direction==='LONG'||positive(account.high))
+  const accountRejected=futures&&(
+    positive(account.minimum)&&account.minimum>best.investment ||
+    account.feePct!=null&&(account.feePct<0||account.feePct/100>config.makerFee) ||
+    direction!=='SHORT'&&account.low!=null&&(!positive(account.low)||account.low>=best.lowStress) ||
+    direction!=='LONG'&&account.high!=null&&(!positive(account.high)||account.high<=best.highStress))
+  let status=best.riskOK?(best.ready?'READY_FOR_REVIEW':'WAIT_PRICE'):'RISK_REJECTED'
+  if(accountRejected)status='RISK_REJECTED'
+  const executable=futures&&status==='READY_FOR_REVIEW'
+  const recommendation={...best,direction,atr,market,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
+  const executionSettings={...EXECUTION_CONFIG,trigger:{...trigger,executable},mode,variants,stopType:config.stopType,
+    priceBasis:futures?'FUTURES':'SPOT_CLOSE',capital}
+  const reason=status==='RISK_REJECTED'?(best.riskOK?'手填账户条件未通过复核':'最小订单所需投入或估算压力损失超预算'):
+    status==='WAIT_PRICE'?'等待参考价格到位并重新校验趋势和风险':'价格位置与估算风险通过，待币安账户复核'
+  return result(status,futures?reason:'非合约执行方案，仅供现货参考。'+reason,{
+    recommendation,executionSettings,riskEstimate:{budget,stressLoss:best.stressLoss},
+    accountVerification:!futures?'待合约行情及币安账户复核':accountRejected?'手填条件未通过':
+      verified?'手填条件通过，待币安最终确认':'待币安复核'
+  })
+}

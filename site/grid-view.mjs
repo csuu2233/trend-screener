@@ -1,6 +1,6 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
 import {marketClient,refreshControl,hour} from './grid-market.mjs'
-import {futuresClient,withFutures} from './grid-futures.mjs'
+import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs'
 import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
@@ -52,7 +52,11 @@ function quoteSummary(row,busy) {
   return '<p>币安 USDⓈ-M 永续最新价 '+fmt(quote.lastPrice)+' USDT<br>标记价格 '+fmt(quote.markPrice)+
     ' USDT · 最小价格步长 '+esc(quote.tickSize)+'<br><small>报价时间 '+time(quote.at)+'</small></p>'
 }
-const client=withFutures(marketClient(),futuresClient(),c.symbols)
+const spotClient=marketClient()
+const client=withFutures(spotClient,futuresClient(fetch,Date.now,true),c.symbols,async symbols=>{
+  const {symbols:contracts}=await spotClient.metadata(symbols)
+  return Object.fromEntries(contracts.filter(item=>item.status==='TRADING').map(item=>[item.symbol,instrumentRules(item)]))
+})
 const cards=el('gridCards')
 const fields=Object.fromEntries(c.symbols.map(s=>[s,{}]))
 const fundingHistory={}

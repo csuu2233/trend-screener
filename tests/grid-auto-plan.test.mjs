@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {generateAutoPlan} from '../site/grid-auto-plan.mjs'
+import {recommendationFields} from '../site/grid-execution-view.mjs'
 
 const bars=Array.from({length:250},(_,i)=>{
   const close=100+8*Math.sin(i*Math.PI/12)
@@ -54,4 +55,20 @@ test('provided account minimum and liquidation values can reject delivery',()=>{
   assert.equal(p.launchStatus,'RISK_REJECTED')
   assert.ok(p.recommendation)
   assert.ok(!p.executionSettings.trigger.executable)
+})
+
+test('compact card compares spacing modes and omits blocked or irrelevant fields',()=>{
+  const larger=bars.map(b=>{const close=100+(b.close-100)*1.5;return {close,low:close-1,high:close+1}})
+  const neutral=plan('SIDEWAYS',{futuresBars1h:larger,futuresBars4h:larger})
+  const fields=Object.fromEntries(recommendationFields(neutral))
+  assert.equal(fields.网格模式,'等差')
+  assert.equal(Object.fromEntries(recommendationFields(plan())).网格模式,'等比')
+  assert.ok(fields.停止最低价格&&fields.停止最高价格)
+  assert.equal(fields.止盈价格,undefined)
+  assert.equal(fields.触发价格,undefined)
+  const waiting=Object.fromEntries(recommendationFields(plan('BULL_RANGE',{quote:{markPrice:106,lastPrice:100}})))
+  assert.equal(waiting.网格触发,'是')
+  assert.ok(waiting.触发价格)
+  for(const blocked of [plan('STRONG_TREND'),plan('DATA_INVALID'),plan('BULL_RANGE',{preferences:{capital:1}})])
+    assert.equal(recommendationFields(blocked),null)
 })

@@ -18,10 +18,12 @@
 .grid-scroll {overflow:auto}
 .grid-card td,.grid-card th {padding:7px;white-space:normal}
 .category-tabs{flex-wrap:wrap}
-.execution-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px;margin:12px 0}
-.execution-fields label{display:grid;align-content:start;gap:4px;font-size:13px}
-.execution-fields :is(input,select),.grid-card textarea{width:100%;min-width:0;border:1px solid #cbd8cd;border-radius:6px;padding:7px;color:inherit;background:#fff}
+.grid-recommendation{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;margin:10px 0}
+.grid-recommendation>div{padding:7px 0;border-bottom:1px solid #dbe4d7}
+.grid-recommendation dt{color:#506758}
+.grid-recommendation dd{margin:0;font-weight:650}
+.grid-card textarea{width:100%;border:1px solid #cbd8cd;border-radius:6px;padding:7px;color:inherit;background:#fff}
 .execution-copy{background:#244b39;color:white;border:0;border-radius:6px;padding:9px 12px;margin:12px 0}
 .grid-card textarea{min-height:10rem}
-.grid-card [data-execution-result],.grid-card [data-monitor-result]{font-size:13px}
+.grid-card [data-execution-result]{font-size:13px}
 @media(max-width:760px){#gridCards{grid-template-columns:1fr}.grid-heading{align-items:start}.grid-card{padding:12px}}

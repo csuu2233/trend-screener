@@ -42,7 +42,7 @@ function card(symbol,row={},busy,opened) {
     '<details data-part="rules" '+(opened.has(symbol+'rules')?'open':'')+'><summary>条件核对与退出观察</summary>'+
     (checks?'<div class="grid-scroll"><table><thead><tr><th>条件</th><th>实际值</th><th>阈值</th><th>结果</th></tr></thead><tbody>'+checks+'</tbody></table></div>':'<p>条件无法判断</p>')+
     '<p>启动条件见对应状态的指标核对。定向网格在4H原方向消失或ADX≥25时暂停新开。中性网格在ADX≥20、均线不再趋平或4H出现方向时暂停新开。</p><p>退出观察：强趋势或原方向失效时复核已有网格。'+(!historical&&d?.risks.length?esc(d.risks.join('；')):'')+'</p></details>'+
-    executionCard(symbol,opened)+
+    executionCard()+
     (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary><h4>4H K线</h4>'+candleSvg(d.f)+'<h4>1H K线</h4>'+candleSvg(d.h)+'<h4>1H ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
 }
 function quoteSummary(row,busy) {
@@ -58,19 +58,11 @@ const client=withFutures(spotClient,futuresClient(fetch,Date.now,true),c.symbols
   return Object.fromEntries(contracts.filter(item=>item.status==='TRADING').map(item=>[item.symbol,instrumentRules(item)]))
 })
 const cards=el('gridCards')
-const fields=Object.fromEntries(c.symbols.map(s=>[s,{}]))
-const fundingHistory={}
 let displayRows={}, displayInfo={}
 let expiryTimer
 function paint(rows,info) {
   displayInfo=info
-  displayRows=Object.fromEntries(Object.entries(rows).map(([symbol,row])=>{
-    const quote=row.error?null:row.quote
-    const funding=fundingHistory[symbol]||{}
-    if (quote?.at> (funding.at??0) && Number.isFinite(quote.funding))
-      fundingHistory[symbol]={at:quote.at,rate:quote.funding,previous:funding.rate}
-    return [symbol,{...row,quote,previousFunding:fundingHistory[symbol]?.previous}]
-  }))
+  displayRows=rows
   clearTimeout(expiryTimer)
   const now=Date.now()
   const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt]).filter(t=>t>now))
@@ -78,17 +70,8 @@ function paint(rows,info) {
     expiryTimer=setTimeout(()=>paint(rows,info),nextExpiry-now)
   const opened=new Set()
   cards.querySelectorAll('details[data-part][open]').forEach(d=>opened.add(d.closest('[data-symbol]').dataset.symbol+d.dataset.part))
-  const active=document.activeElement?.closest('#gridCards [name]')
-  const focus=active ? [active.closest('[data-symbol]').dataset.symbol,active.name] : null
   cards.innerHTML=c.symbols.map(s=>'<div data-symbol="'+s+'">'+card(s,displayRows[s],info.busy,opened)+'</div>').join('')
-  for (const root of cards.children) {
-    const symbol=root.dataset.symbol
-    for (const input of root.querySelectorAll('[name]')) {
-      if (Object.hasOwn(fields[symbol],input.name)) input.value=fields[symbol][input.name]
-      if (focus?.[0]===symbol&&focus[1]===input.name) input.focus({preventScroll:true})
-    }
-    updateExecution(root)
-  }
+  for (const root of cards.children) updateExecution(root)
   refresh.disabled=info.busy||Date.now()<client.retryAt
   el('gridStatus').textContent=(info.busy?'正在请求 · ':'')+'最近请求 '+time(info.requested)+' · 下次自动刷新 '+time(info.next)
 }
@@ -96,22 +79,13 @@ function updateExecution(root) {
   const symbol=root.dataset.symbol
   const row=displayRows[symbol]||{}
   const valid=isSpotValid(row,displayInfo.busy)
-  return renderExecution(root, displayInfo.busy?{...row,quote:null}:row,valid,fields[symbol])
+  return renderExecution(root,row,valid)
 }
-cards.addEventListener('input',event=>{
-  const input=event.target.closest('[name]')
-  if (!input) return
-  const root=input.closest('[data-symbol]')
-  fields[root.dataset.symbol][input.name]=input.value
-  root.querySelector('[data-copy-fallback]').hidden=true
-  root.querySelector('[data-copy-status]').textContent=''
-  updateExecution(root)
-})
 cards.addEventListener('click',event=>{
   const button=event.target.closest('[data-copy]')
   if (!button) return
   const root=button.closest('[data-symbol]')
-  copyExecution(root,root.dataset.symbol,updateExecution(root))
+  copyExecution(root,updateExecution(root))
 })
 const control=refreshControl({client,visible:()=>!document.hidden,paint})
 function activate(on){

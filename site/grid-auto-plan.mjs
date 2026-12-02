@@ -74,21 +74,28 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
     const lowStress=stops.bottom-atr,highStress=stops.top+atr
     if(lowStress<=0)continue
     const lossPerUnit=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+highStress*closeCosts
-    for(let count=config.minGridCount;count<=config.maxGridCount;count++) {
-      const levels=Array.from({length:count+1},(_,i)=>roundToTick(lower*(upper/lower)**(i/count),tickSize))
-      const gaps=levels.slice(1).map((v,i)=>v-levels[i])
-      if(Math.min(...gaps)<config.minSpacingATR*atr||Math.max(...gaps)>config.maxSpacingATR*atr)continue
-      const net=Math.min(...levels.slice(1).map((v,i)=>(v-levels[i])/v-fees))*100
-      if(net<config.minNetGridProfitPct)continue
-      const minimum=roundToTick(Math.max(minQty,minNotional/lower),stepSize,'up')
-      for(let leverage=Math.min(3,Math.floor(config.preferredLeverage),Math.floor(config.maxLeverage));leverage>=1;leverage--) {
-        const cap=Math.min(capital*leverage/upper,budget/lossPerUnit)/count
-        const orderQty= Math.max(minimum,roundToTick(cap,stepSize,'down'))
-        const stressLoss=orderQty*count*lossPerUnit
-        const investment=Math.ceil(orderQty*count*upper/leverage*100)/100
-        const riskOK=investment<=capital&&stressLoss<=budget
-        const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count
-        plans.push({lower,upper,source,count,net,leverage,investment,orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
+    for (const gridMode of ['GEOMETRIC','ARITHMETIC']) {
+      for(let count=config.minGridCount;count<=config.maxGridCount;count++) {
+        const levels=Array.from({length:count+1},(_,i)=>{
+          const progress=i/count
+          const price=gridMode==='GEOMETRIC'?lower*(upper/lower)**progress:lower+width*progress
+          return roundToTick(price,tickSize)
+        })
+        const gaps=levels.slice(1).map((v,i)=>v-levels[i])
+        if(Math.min(...gaps)<config.minSpacingATR*atr||Math.max(...gaps)>config.maxSpacingATR*atr)continue
+        const net=Math.min(...levels.slice(1).map((v,i)=>(v-levels[i])/v-fees))*100
+        if(net<config.minNetGridProfitPct)continue
+        const minimum=roundToTick(Math.max(minQty,minNotional/lower),stepSize,'up')
+        for(let leverage=Math.min(3,Math.floor(config.preferredLeverage),Math.floor(config.maxLeverage));leverage>=1;leverage--) {
+          const cap=Math.min(capital*leverage/upper,budget/lossPerUnit)/count
+          const orderQty= Math.max(minimum,roundToTick(cap,stepSize,'down'))
+          const stressLoss=orderQty*count*lossPerUnit
+          const investment=Math.ceil(orderQty*count*upper/leverage*100)/100
+          const riskOK=investment<=capital&&stressLoss<=budget
+          const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count+
+            (gridMode==='ARITHMETIC'?.025:0)
+          plans.push({lower,upper,source,count,gridMode,net,leverage,investment,orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
+        }
       }
     }
   }

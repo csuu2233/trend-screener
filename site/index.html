@@ -8,7 +8,7 @@
   <meta name="description" content="股道选股策略覆盖A股、美股与加密市场，展示已确认的趋势结构、次级形态和数据覆盖。">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./grid.css?v=card">
-  <link rel="stylesheet" href="./option.css?v=1.1">
+  <link rel="stylesheet" href="./option.css?v=2.0">
 </head>
 <body>
   <div class="app-shell">
@@ -52,23 +52,27 @@
       </section>
       <section id="optionPanel" hidden aria-labelledby="optionHeading">
         <div class="grid-heading">
-          <div><h2 id="optionHeading">ETH期权趋势过滤 V1.1</h2><p>Binance 现货趋势 · OKX ETH CM 看涨期权</p></div>
+          <div><h2 id="optionHeading">ETH期权趋势过滤 V2.0</h2><p>Binance 现货趋势 · OKX ETH CM 看涨期权</p></div>
           <div class="option-tools">
             <button id="optionRefresh" class="primary-button" type="button">刷新全部行情</button>
             <button id="optionQuotes" class="primary-button" type="button" disabled>刷新期权报价</button>
           </div>
         </div>
         <p id="optionStatus" role="status"></p>
+        <div class="option-inputs">
+          <label>策略资金（ETH，默认10，仅用于估算）<input id="optionCapital" type="number" min="0" step="any" value="10"></label>
+          <label>未占用可用 ETH（选填，上限）<input id="optionETH" type="number" min="0" step="any"></label>
+        </div>
         <div id="optionResult"></div>
         <button id="optionCopy" class="execution-copy" type="button" hidden>复制期权参数</button>
         <textarea id="optionCopyFallback" aria-label="期权参数文本" readonly hidden></textarea><small id="optionCopyStatus" role="status"></small>
         <details class="option-guide"><summary>人工核对与退出观察</summary>
           <div class="option-inputs">
-            <label>未占用 ETH（默认按 1 ETH 演示）<input id="optionETH" type="number" min="0" step="any" placeholder="1"></label>
             <label>实际持仓合约 ID<input id="optionHolding" type="text" placeholder="可选"></label>
             <label>该持仓的实际成交权利金（ETH）<input id="optionFill" type="number" min="0" step="any" placeholder="可选"></label>
             <label>模拟到期结算价（USD）<input id="optionSettlement" type="number" min="0" step="any" placeholder="可选"></label>
           </div>
+          <label><input id="optionMargin" type="checkbox"> 已知账户保证金不足</label>
           <p>在 OKX 期权链选择 ETH CM 和看涨，按合约 ID 核对到期日、行权价与实际买卖报价。4H转强或突破、Delta≥0.30、事件风险变化、保证金不足时，复核或评估平仓、移仓。</p>
           <p>可备兑张数为可用 ETH 除以每张名义 ETH 后向下取整。先扣除已有 Call 的名义敞口及已抵押、受限或无法及时调拨的 ETH。按无杠杆、全额名义覆盖核对。可用资产和保证金以 OKX 为准，全额备兑仍有强平风险。</p>
           <p>到期前24小时复核。结算价不高于行权价时可保留权利金，净收益计入费用。实值行权以 ETH 差额结算，损耗 = 名义 ETH × max(结算价 − 行权价, 0) ÷ 结算价。</p>
@@ -87,6 +91,6 @@
   <dialog id="updateDialog"><form method="dialog"><button class="close" aria-label="关闭">×</button><p class="eyebrow">MANUAL UPDATE</p><h2>运行最新扫描</h2><p>仓库拥有者可使用仅授权本仓库、具备 Actions 写入权限的 GitHub Fine-grained Token。令牌只在本页内存中使用，不会保存。</p><label for="token">GitHub Token</label><input id="token" type="password" autocomplete="off" placeholder="github_pat_…"><label for="updateMarket">扫描市场</label><select id="updateMarket"><option value="all">全部市场</option><option value="ashare">仅 A股</option><option value="us">仅美股</option><option value="crypto">仅加密</option></select><div class="dialog-actions"><button id="openActions" class="subtle-button" type="button">去 Actions 手动运行</button><button id="runUpdate" class="primary-button" type="button">启动更新</button></div><p id="updateMessage" class="dialog-message"></p></form></dialog>
   <script src="./app.js" defer></script>
   <script type="module" src="./grid-view.mjs?v=1.1.1-option-nav"></script>
-  <script type="module" src="./option-view.mjs?v=1.1-atm"></script>
+  <script type="module" src="./option-view.mjs?v=2.0"></script>
 </body>
 </html>

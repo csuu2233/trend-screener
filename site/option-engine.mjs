@@ -1,13 +1,21 @@
 import {ema, adx, smooth} from './grid-engine.mjs'
 
 export const OPTION_CONFIG=Object.freeze({
-  version:'1.1',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
+  version:'2.0',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
   slopeLookback:3,flatThresholdPct:.20,atrPeriod:14,resistanceLookback:48,
   resistanceBufferATR:.5,nearResistanceATR:1,breakoutLookback:20,
   hvPeriod:20,annualizationDays:365,minIVHVRatio:1,preferredIVHVRatio:1.1,
-  minDTE:7,maxDTE:14,bullishMaxDTE:10,preferredDTE:10,
-  bullishDelta:Object.freeze([.05,.10]),sidewaysDelta:Object.freeze([.10,.20]),
-  bearishDelta:Object.freeze([.10,.15]),minNetPremiumPct:.10,maxSpreadPct:20,
+  maxSpreadPct:20,strategyETH:10,conflictCap:.30,risingCap:.30,eventCap:.50,eventDeltaFactor:.5,
+  profiles:Object.freeze({
+    SIDEWAYS:Object.freeze({coverage:1,delta:Object.freeze([.10,.25]),dte:Object.freeze([5,14])}),
+    BEAR_RANGE:Object.freeze({coverage:.80,delta:Object.freeze([.10,.20]),dte:Object.freeze([5,14])}),
+    BULL_RANGE:Object.freeze({coverage:.50,delta:Object.freeze([.05,.15]),dte:Object.freeze([3,10])}),
+    CONFLICT:Object.freeze({coverage:.30,delta:Object.freeze([.05,.10]),dte:Object.freeze([3,7])}),
+    STRONG_BEAR:Object.freeze({coverage:.20,delta:Object.freeze([.05,.10]),dte:Object.freeze([3,7])})
+  }),
+  opportunity:Object.freeze({iv:[[1.2,25],[1,20],[.85,12],[0,5]],weekly:[[.2,15],[.1,10],[.05,5],[0,0]],
+    spread:[[5,10],[10,7],[20,3]],priceATR:[1,2],pricePoints:[20,12,5],
+    strikePoints:[20,15,5],reboundPoints:10,bands:[[80,1],[65,.75],[50,.5]]}),
   takeProfitPct:60,eventBlackoutHours:24,maxQuoteAgeMs:120000,
   refreshIntervalMs:1800000,minBars:250,barGraceMs:90000,
   feeRate:.0003,feePremiumCap:.07,exitDelta:.30

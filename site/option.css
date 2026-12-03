@@ -19,4 +19,10 @@
 .option-inputs label{display:grid;gap:4px}
 .option-inputs input{width:100%;min-width:0;padding:7px;border:1px solid #ced9cf;border-radius:6px}
 #optionResult article:first-child{grid-column:1/-1}
+.option-checks{list-style:none;padding:0}
+.option-checks li{border-bottom:1px solid #dbe4d7;padding:7px 0;font-size:13px}
+.option-checks small{display:block;color:#506758}
+.option-checks [data-check=PASS]{color:#28714b}
+.option-checks [data-check=FAIL]{color:#a13d46}
+.option-checks :is([data-check=UNKNOWN],[data-check=NA]){color:#59665e}
 @media(max-width:760px){#optionResult{grid-template-columns:1fr}}

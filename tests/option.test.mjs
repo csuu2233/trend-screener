@@ -132,3 +132,44 @@ test('limit precision, lot sizing, take profit and stale/public account boundari
   assert.equal(settlementLossETH(1,100,125),.2)
   assert.equal(settlementLossETH(1,100,100),0)
 })
+
+test('rebound wait still computes ATM IV, all filters and real observation parameters',()=>{
+  const bearish={fourHourBars:bars(4*HOUR,5),indexPrice:100}
+  const plan=rec(bearish)
+  assert.equal(plan.status,'WAIT_REBOUND')
+  assert.equal(plan.atmIV,.5)
+  assert.equal(plan.ivExpiry,call.expiry)
+  assert.ok(plan.ratio>1)
+  assert.equal(plan.diagnostics.length,8)
+  assert.equal(plan.selected,undefined)
+  const action=buildOptionAction({...market,...bearish,plan})
+  assert.equal(action.action,'WAIT_PRICE')
+  assert.equal(action.contract.id,call.id)
+  assert.equal(action.order.price,call.bid)
+  assert.equal(action.takeProfit.price,.002)
+  assert.equal(action.income.contracts,10)
+  const missing=rec({...bearish,optionChain:[{...call,forward:NaN,bid:NaN}, {...atm,forward:NaN}]})
+  assert.equal(missing.status,'WAIT_REBOUND')
+  assert.ok(missing.missing.some(m=>m.includes('fwdPx')))
+  assert.equal(missing.observation,undefined)
+})
+
+test('failed book endpoint keeps OKX Greeks and reports the exact failing endpoint',async()=>{
+  const id='ETH-USD-TEST-C'
+  const client=optionClient(async target=>{
+    const path=new URL(target).pathname
+    if(path.endsWith('/market/tickers'))return new Response('',{status:503})
+    const responses={
+      '/api/v5/public/time':[{ts:String(now)}],
+      '/api/v5/market/index-tickers':[{instId:'ETH-USD',idxPx:'100',ts:String(now)}],
+      '/api/v5/public/instruments':[{instId:id,instType:'OPTION',instFamily:'ETH-USD',settleCcy:'ETH',
+        ctType:'inverse',ctValCcy:'ETH',ctVal:'1',ctMult:'0.1',state:'live',optType:'C',stk:'110',expTime:String(call.expiry)}],
+      '/api/v5/public/opt-summary':[{instId:id,markVol:'0.5',fwdPx:'100',deltaBS:'0.15',ts:String(now)}]
+    }
+    return Response.json({code:'0',data:responses[path]??[]})
+  },()=>now)
+  const data=await client.refreshQuotes()
+  assert.match(data.optionErrors[0],/market\/tickers.*503/)
+  assert.equal(rec(data).atmIV,.5)
+  assert.equal(rec(data).status,'DATA_INVALID')
+})

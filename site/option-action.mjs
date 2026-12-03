@@ -19,6 +19,21 @@ export function settlementLossETH(notional,strike,settlement) {
     ? notional*Math.max(settlement-strike,0)/settlement:null
 }
 
+function describeContract(contract,availableETH,actualEntryPremium) {
+  const price=optionPrice(contract,contract.bid)
+  const sizing=positive(contract.lotSize)&&positive(contract.minSize)
+  const contracts=sizing&&positive(availableETH)?Number(floorLots(availableETH/contract.contractETH,contract.lotSize).toFixed(10)):0
+  const order={type:'限价委托',price,contracts,tickVerified:price!==null,sizingVerified:sizing,quoteTime:contract.quoteTime,bidSize:contract.bidSize,
+    depthLimited:contracts>contract.bidSize,minSize:contract.minSize}
+  const quotedContracts=sizing?Number(floorLots(1/contract.contractETH,contract.lotSize).toFixed(10)):0
+  const income=sizing&&quotedContracts>=contract.minSize?{...premium(contract.contractETH,contract.bid,quotedContracts),
+    contracts:quotedContracts}:null
+  const entry=positive(actualEntryPremium)?actualEntryPremium:contract.bid
+  const takeProfit={price:optionPrice(contract,entry*(1-c.takeProfitPct/100),true),estimated:!positive(actualEntryPremium),
+    contractId:contract.id}
+  return {contract,order,takeProfit,income}
+}
+
 export function buildOptionAction({plan,optionChain=[],indexPrice=plan.indexPrice,hourlyBars=[],
   eventCalendar,serverTime,availableETH=1,actualEntryPremium,holdingId,staleContract}) {
   const {trend,selected}=plan
@@ -41,8 +56,11 @@ export function buildOptionAction({plan,optionChain=[],indexPrice=plan.indexPric
     eventRisk:holding?eventRisk(eventCalendar,serverTime,holding.expiry):plan.event,
     expiresSoon:!!holding&&holding.expiry>serverTime&&holding.expiry-serverTime<=DAY
   }
+  const contract=selected??plan.observation
+  const current=contract&&fresh(contract.quoteTime,serverTime)&&fresh(contract.greeksTime,serverTime)&&contract.expiry>serverTime
+  const details=current?describeContract(contract,availableETH,actualEntryPremium):{}
   const output=(action,reason,nextAction,extra={})=>({action,reason,entryConditions,contract:null,order:null,
-    income:null,takeProfit:null,exitConditions,nextAction,...extra})
+    income:null,takeProfit:null,exitConditions,nextAction,...details,...extra})
   if(trend.state==='STRONG_BULL'||trend.state==='STRONG_BEAR'){
     const up=trend.state==='STRONG_BULL'
     return output('PAUSE',plan.reason,up?
@@ -51,7 +69,7 @@ export function buildOptionAction({plan,optionChain=[],indexPrice=plan.indexPric
   }
   if(plan.status==='DATA_INVALID')return output('REFRESH',plan.reason,trend.state==='DATA_INVALID'?
     '刷新全部行情并重算已收盘K线。':'刷新期权报价，重新核对指数、买卖盘和 Greeks。',
-    {contract:staleContract??null})
+    current?{}:{contract:staleContract??null})
   if(plan.status==='WAIT_EVENT')return output('WAIT_EVENT',plan.reason,'等所列事件结束，再刷新趋势和期权报价。')
   if(plan.status==='WAIT_TREND')return output('WAIT_TREND',plan.reason,'等下一根4H收盘，重新检查均线方向、ADX与压力位。')
   if(plan.status==='WAIT_REBOUND')return output('WAIT_PRICE',plan.reason,
@@ -61,23 +79,12 @@ export function buildOptionAction({plan,optionChain=[],indexPrice=plan.indexPric
   if(!selected)return output('WAIT_CONTRACT',plan.reason,'按失败项等待报价或合约变化，保留原有筛选门槛。')
   if(!fresh(selected.quoteTime,serverTime)||!fresh(selected.greeksTime,serverTime)||selected.expiry<=serverTime)
     return output('REFRESH','参考合约报价已过期。','刷新期权报价并重新筛选。',{contract:selected})
-  const price=optionPrice(selected,selected.bid)
-  const sizing=positive(selected.lotSize)&&positive(selected.minSize)
-  const contracts=sizing&&positive(availableETH)?Number(floorLots(availableETH/selected.contractETH,selected.lotSize).toFixed(10)):0
-  const order={type:'限价委托',price,contracts,tickVerified:price!==null,quoteTime:selected.quoteTime,bidSize:selected.bidSize,
-    depthLimited:contracts>selected.bidSize,minSize:selected.minSize}
-  const quotedContracts=sizing?Number(floorLots(1/selected.contractETH,selected.lotSize).toFixed(10)):0
-  const income=sizing&&quotedContracts>=selected.minSize?{...premium(selected.contractETH,selected.bid,quotedContracts),
-    contracts:quotedContracts}:null
-  const entry=positive(actualEntryPremium)?actualEntryPremium:selected.bid
-  const takeProfit={price:optionPrice(selected,entry*(1-c.takeProfitPct/100),true),estimated:!positive(actualEntryPremium),
-    contractId:selected.id}
-  const details={contract:selected,order,takeProfit,income}
+  const {order}=details
   if(!selected.event?.covered)return output('WAIT_VERIFICATION','事件风险待核验。',
     '先核验完整存续期的重大事件，当前合约仅供观察。',details)
-  if(price===null||!sizing)return output('WAIT_VERIFICATION','未核验报价步长或最小下单量。',
+  if(!order.tickVerified||!order.sizingVerified)return output('WAIT_VERIFICATION','未核验报价步长或最小下单量。',
     '刷新报价或在OKX核对实际交易规则，当前买一仅供参考。',details)
-  if(contracts<selected.minSize)return output('WAIT_VERIFICATION','可备兑数量低于最小订单量。',
+  if(order.contracts<selected.minSize)return output('WAIT_VERIFICATION','可备兑数量低于最小订单量。',
     '核对未占用的可用ETH与合约规格。',details)
   return output('SELL_CALL',trend.state==='BULL_RANGE'?'震荡偏多，谨慎卖出低Delta虚值Call。':
     selected.ratio<c.preferredIVHVRatio?'通过最低IV门槛，谨慎卖出备兑Call。':'备兑Call通过策略筛选，待账户复核。',

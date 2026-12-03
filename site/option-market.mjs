@@ -43,20 +43,25 @@ export function optionClient(fetcher=fetch,now=Date.now) {
   async function derivatives(full) {
     if(now()<waitUntil)throw Error('OKX 接口正在限流退避')
     const inst={instType:'OPTION',instFamily:family}
-    const specs=full||!metadata?.[1].length?Promise.all([request('public/instruments',inst),
-      request('public/instrument-tick-bands',{instType:'OPTION'}).catch(()=>[])])
-      .then(value=>(metadata=value)):metadata
+    const optionErrors=[]
+    const read=(path,params)=>request(path,params).catch(error=>{
+      optionErrors.push(path+'：'+error.message)
+      return []
+    })
+    const specs=full||!metadata?.[1].length?Promise.all([read('public/instruments',inst),
+      read('public/instrument-tick-bands',{instType:'OPTION'})])
+      .then(value=>{if(value[0].length&&value[1].length)metadata=value;return value}):metadata
     const [[instruments,bands],summary,tickers,index,marks]=await Promise.all([
-      specs,request('public/opt-summary',{instFamily:family}),
-      request('market/tickers',inst),request('market/index-tickers',{instId:family}),
-      request('public/mark-price',inst).catch(()=>[])
+      specs,read('public/opt-summary',{instFamily:family}),
+      read('market/tickers',inst),read('market/index-tickers',{instId:family}),
+      read('public/mark-price',inst)
     ])
     const [clock]=await request('public/time'), benchmark=index.find(row=>row.instId===family)
     const serverTime=number(clock?.ts)
     if(!Number.isSafeInteger(serverTime)||Math.abs(serverTime-now())>300000)throw Error('OKX 服务器时间异常')
     const optionChain=mergeChain(instruments,summary,tickers,marks,bands)
-    if(!optionChain.length)throw Error('OKX 未返回可核验的 ETH CM 合约')
-    return {serverTime,optionChain,indexPrice:number(benchmark?.idxPx),indexTime:number(benchmark?.ts),okxReceived:now()}
+    if(!optionChain.length)optionErrors.push('OKX 未返回可核验的 ETH CM 合约')
+    return {serverTime,optionChain,indexPrice:number(benchmark?.idxPx),indexTime:number(benchmark?.ts),okxReceived:now(),optionErrors}
   }
   return {get retryAt(){return Math.max(spot.retryAt,waitUntil)},refreshQuotes:()=>derivatives(false),async load(receive) {
     const calendar=fetcher('./events.json',{signal:AbortSignal.timeout(15000)})

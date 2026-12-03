@@ -21,8 +21,9 @@ export function instrumentRules(contract) {
     minQty:Number(filter('LOT_SIZE')?.minQty),minNotional:Number(minimum?.notional??minimum?.minNotional)}
 }
 
-export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false) {
+export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,includeQuarter=false) {
   let info, infoExpires=0, retryAt=0
+  const candleCache=new Map()
   async function request(path) {
     let res
     try {res=await fetcher(base+path,{cache:'no-store',signal:AbortSignal.timeout(10000)})}
@@ -48,7 +49,7 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false) {
     infoExpires=now()+metadataTTL
     return info
   }
-  return {async load(symbols) {
+  return {async load(symbols,{full=true}={}) {
     if(now()<retryAt) throw Error('币安合约接口暂不可用，等待下次刷新')
     const marks=await request('/fapi/v1/premiumIndex')
     const [lasts,contracts]=await Promise.all([request('/fapi/v2/ticker/price'),metadata()])
@@ -60,9 +61,18 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false) {
         const result={quote,exchangeRules}
         if(includeBars) {
           const cutoff=Math.min(last.time,mark.time)
-          const bars=(interval,step)=>request('/fapi/v1/klines?'+new URLSearchParams({symbol,interval,endTime:cutoff,limit:300}))
-            .then(rows=>closed(rows,step,cutoff))
-          try {[result.futuresBars1h,result.futuresBars4h]=await Promise.all([bars('1h',hour),bars('4h',4*hour)])}
+          const bars=async(interval,step)=>{
+            const key=symbol+interval, old=candleCache.get(key)
+            if(!full&&old?.at(-1).end>=Math.floor(cutoff/step)*step-1)return old
+            const rows=await request('/fapi/v1/klines?'+new URLSearchParams({symbol,interval,endTime:cutoff,limit:300}))
+            const data=closed(rows,step,cutoff)
+            candleCache.set(key,data)
+            return data
+          }
+          try {
+            [result.futuresBars1h,result.futuresBars4h,result.futuresBars15m]=await Promise.all([
+              bars('1h',hour),bars('4h',4*hour),includeQuarter?bars('15m',hour/4):null])
+          }
           catch(error){result.futuresBarsError=error.message}
         }
         return [symbol,result]
@@ -72,16 +82,23 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false) {
 }
 export function withFutures(spot,futures,symbols,spotRules) {
   let cache
-  return {get retryAt(){return spot.retryAt}, async load(receive) {
-    const contract=futures.load(symbols).catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
+  return {get retryAt(){return spot.retryAt}, async load(receive,options) {
+    const contract=futures.load(symbols,options).catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
     const spotRows={}
-    await spot.load((symbol,row)=>{spotRows[symbol]=row})
+    try {await spot.load((symbol,row)=>{spotRows[symbol]=row},options)}
+    catch(error){for(const symbol of symbols)spotRows[symbol]={error:error.message}}
     const quotes=await contract
-    if(spotRules&&symbols.some(s=>spotRows[s]?.data&&!quotes[s]?.futuresBars1h)) {
+    if(spotRules&&symbols.some(s=>spotRows[s]?.data)) {
       if (!cache || cache.expires<=Date.now()) {
         try{cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}}catch{cache=null}
       }
     }
-    for (const symbol of symbols) receive(symbol,{...spotRows[symbol],...quotes[symbol],spotRules:cache?.data[symbol]})
+    for (const symbol of symbols) {
+      const {error,...spotRow}=spotRows[symbol]??{}
+      const quoteRow=quotes[symbol]??{}
+      const futuresReady=quoteRow.futuresBars1h&&quoteRow.futuresBars4h&&quoteRow.futuresBars15m
+      receive(symbol,{...spotRow,...quoteRow,spotRules:cache?.data[symbol],
+        error:futuresReady?null:error,spotError:error,at:spotRow.at??quoteRow.quote?.at})
+    }
   }}
 }

@@ -19,8 +19,9 @@ export function closed(rows, step, cutoff) {
   if (bars.at(-1).end < Math.floor((cutoff-c.ingestionGraceMs)/step)*step-1) throw Error('最新收盘K线过期')
   return bars
 }
-export function marketClient(fetcher=fetch,now=Date.now,timeout=12000) {
+export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly=false}={}) {
   let retryAt=0
+  const candleCache=new Map()
   async function request(path) {
     if (now()<retryAt) throw Error('行情接口限流，等待退避结束')
     const response=await fetcher(base+path,{cache:'no-store',signal:AbortSignal.timeout(timeout)})
@@ -40,23 +41,33 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000) {
     return {serverTime,bars}
   }, metadata(symbols){
     return request('/exchangeInfo?'+new URLSearchParams({symbols:JSON.stringify(symbols)}))
-  }, async load(receive) {
+  }, async load(receive,{full=true}={}) {
     const {serverTime}=await request('/time')
     if (!Number.isSafeInteger(serverTime) || Math.abs(now()-serverTime)>300000) throw Error('行情服务器时间异常')
     await Promise.all(c.symbols.map(async symbol=>{
       try {
-        const get=async(interval,step)=>closed(await request('/klines?'+new URLSearchParams({
-          symbol,interval,endTime:serverTime,limit:c.candleLimit})),step,serverTime)
-        const [h,f]=await Promise.all([get(c.filterTimeframe,hour),get(c.trendTimeframe,4*hour)])
-        receive(symbol,{data:analyze(h,f),at:serverTime})
+        const get=async(interval,step)=>{
+          const key=symbol+interval, old=candleCache.get(key)
+          if(!full&&old?.at(-1).end>=Math.floor(serverTime/step)*step-1)return old
+          const bars=closed(await request('/klines?'+new URLSearchParams({
+            symbol,interval,endTime:serverTime,limit:c.candleLimit})),step,serverTime)
+          candleCache.set(key,bars)
+          return bars
+        }
+        const [h,f,q,ticker]=await Promise.all([get(c.filterTimeframe,hour),get(c.trendTimeframe,4*hour),
+          quarterly?get('15m',hour/4).catch(error=>error):null,
+          quarterly?request('/ticker/price?'+new URLSearchParams({symbol})).catch(()=>null):null])
+        receive(symbol,{data:analyze(h,f),at:serverTime,...(quarterly?
+          {spotHourly:h,spotFourHour:f,spotQuarterly:Array.isArray(q)?q:null,quarterError:q instanceof Error?q.message:null,
+            spotQuote:Number(ticker?.price)>0?{price:Number(ticker.price),expiresAt:serverTime+120000}:null}:{})})
       } catch(error){receive(symbol,{error:error.message})}
     }))
   }}
 }
 export function refreshControl({client,visible,paint,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
-  symbols=c.symbols,interval=c.refreshIntervalMs}) {
+  symbols=c.symbols,interval=c.refreshIntervalMs,atBoundary=0}) {
   const rows={}, info={busy:false,requested:0,next:0}
-  let active=false,timer
+  let active=false,timer,lastFull=0
   function update(symbol,result) {
     const old=rows[symbol]||{}
     rows[symbol]=result.error?{...old,error:result.error}:result
@@ -65,17 +76,21 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
   function arm() {
     cancel(timer)
     if (!active || !visible() || info.busy) return
-    info.next=Math.max(client.retryAt||0,info.requested+interval)
-    timer=schedule(refresh,Math.max(0,info.next-now()))
+    const fullAt=lastFull+interval
+    const lastBoundary=atBoundary?Math.floor((now()-c.ingestionGraceMs)/atBoundary)*atBoundary+c.ingestionGraceMs:0
+    const partialAt=atBoundary?(info.requested<lastBoundary?lastBoundary:lastBoundary+atBoundary):Infinity
+    info.next=Math.max(client.retryAt||0,Math.min(fullAt,partialAt))
+    timer=schedule(()=>refresh(lastFull+interval<=now()+1000),Math.max(0,info.next-now()))
     paint(rows,info)
   }
-  async function refresh() {
+  async function refresh(full=true) {
     if (!active || !visible() || info.busy || now()<client.retryAt) return
     cancel(timer)
     Object.assign(info,{busy:true,requested:now(),next:0})
     paint(rows,info)
-    try {await client.load(update)} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
+    if(full)lastFull=info.requested
+    try {await client.load(update,{full})} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
     finally {info.busy=false;paint(rows,info);arm()}
   }
-  return {refresh,activate(on){active=on;arm()}}
+  return {refresh:()=>refresh(),activate(on){active=on;arm()}}
 }

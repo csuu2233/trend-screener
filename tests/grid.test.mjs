@@ -67,3 +67,22 @@ test('timer lifecycle, manual deduplication and historical fallback',async()=>{
   assert.equal(rowsSeen.BTCUSDT.error,'offline');assert.equal(rowsSeen.BTCUSDT.data.price,1)
   ctl.activate(false);assert.equal(timer,null)
 })
+test('closed 15m refresh preserves the 30m full-fetch schedule',async()=>{
+  const quarter=hour/4
+  let clock=20*hour+90000,timer
+  const calls=[]
+  const ctl=refreshControl({client:{retryAt:0,async load(_,options){calls.push(options.full)}},
+    visible:()=>true,now:()=>clock,paint:()=>{},
+    schedule:(fn,delay)=>(timer={fn,delay}),cancel:()=>timer=null,atBoundary:quarter})
+  ctl.activate(true)
+  await timer.fn()
+  assert.equal(timer.delay,quarter)
+  clock+=quarter
+  await timer.fn()
+  assert.equal(timer.delay,quarter)
+  clock+=quarter
+  await timer.fn()
+  assert.deepEqual(calls,[true,false,true])
+  await ctl.refresh()
+  assert.deepEqual(calls,[true,false,true,true])
+})

@@ -1,4 +1,3 @@
-import {generateAutoPlan} from './grid-auto-plan.mjs?v=1.1.1-risk'
 import {displayNumber} from './grid-plan.mjs'
 
 const directionNames = {LONG:'做多', SHORT:'做空', NEUTRAL:'中性'}
@@ -28,38 +27,36 @@ export function recommendationFields(plan) {
   return fields
 }
 
-export function renderExecution(root,row,spotValid) {
-  const plan=generateAutoPlan({state:spotValid?row.data.state:'DATA_INVALID',quote:freshQuote(row),exchangeRules:row.exchangeRules,
-    spotBars:{hourly:row.data?.hourlyBars,fourHour:row.data?.fourHourBars,rules:row.spotRules},
-    futuresBars1h:row.futuresBars1h,futuresBars4h:row.futuresBars4h})
-  const fields=recommendationFields(plan)
+export function renderExecution(root,decision) {
+  const {plan}=decision
+  const fields=plan&&recommendationFields(plan)
   const result=root.querySelector('[data-execution-result]')
   const button=root.querySelector('[data-copy]')
   button.hidden=!fields
   root.querySelector('[data-copy-fallback]').hidden=true
   root.querySelector('[data-copy-status]').textContent=''
   if (!fields) {
-    result.innerHTML='<p><strong>暂不适合启动网格</strong></p><p>'+esc(plan.reasons[0])+'</p>'
+    result.innerHTML='<p><strong>暂无可展示的网格参数</strong></p><p>'+esc(decision.next)+'</p>'
     return null
   }
   const spot=plan.dataStatus==='SPOT_REFERENCE'
   const waiting=plan.executionSettings.trigger.mode==='WAIT_PRICE'
   const risk=plan.riskEstimate
   const rejected=!risk.passed
-  const source=spot?'现货参考参数 · 合约行情不可用，按现货收盘价估算。':'网格触发及委托价格止盈止损均以标记价格为准。'
-  const reason=waiting?'价格位置暂不合适。到达触发价格后须重新确认趋势。':
+  const source=spot?('现货参考参数 · '+(decision.spotLive?'按现货最新价估算。':'按15m现货收盘价估算。')):'网格触发及委托价格止盈止损均以标记价格为准。'
+  const reason=waiting?'价格位置暂不合适。观察价到位后须重新确认15m结构、趋势和风险。':
     rejected?'价格位于适宜区间，仍需重新校验资金风险。':'当前价格位置、趋势和估算风险通过校验。'
   const rationale='区间来自'+plan.recommendation.source+'，网格间距已校验波动率和成本。'+reason
   const review='强平价格及最低投入额请在币安复核。'
   const money=value=>displayNumber(Math.round(value*10000)/10000)+' USDT'
-  const riskDetails=rejected?[
+  fields.unshift(['策略类型',decision.strategy])
+  fields.push(['估算保证金',money(risk.investment)],['建议杠杆',plan.recommendation.leverage+'×'],
+    ['估算最大压力损失',money(risk.stressLoss)])
+  const riskDetails=[
     ['估算最低投入金额',money(risk.minimumInvestment)],
-    ['估算压力损失',money(risk.stressLoss)],
     ['当前风险预算',money(risk.budget)],
     ['当前实验本金',money(risk.capital)]
-  ]:[]
-  if (rejected&&risk.investment>risk.capital&&risk.minimumInvestment<=risk.capital)
-    riskDetails.push(['估算方案投入',money(risk.investment)])
+  ]
   const headline='行情适合网格，但当前资金风险条件未通过'
   const summary=rejected?'<p><strong>'+headline+'</strong></p>'+
     '<ul>'+risk.failures.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':''

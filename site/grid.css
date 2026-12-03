@@ -27,3 +27,9 @@
 .grid-card textarea{min-height:10rem}
 .grid-card [data-execution-result]{font-size:13px}
 @media(max-width:760px){#gridCards{grid-template-columns:1fr}.grid-heading{align-items:start}.grid-card{padding:12px}}
+
+.grid-checks { list-style: none; padding: 0; }
+.grid-checks li { padding: .4rem 0; border-bottom: 1px solid #dce6dc; }
+.grid-checks [data-check="PASS"] { color: #237047; }
+.grid-checks [data-check="FAIL"] { color: #a33635; }
+.grid-checks [data-check="UNKNOWN"], .grid-checks [data-check="NA"] { color: #65736a; }

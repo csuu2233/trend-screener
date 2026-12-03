@@ -1,20 +1,13 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
-import {marketClient,refreshControl,hour} from './grid-market.mjs'
-import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs'
-import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=1.1.1-risk'
+import {marketClient,refreshControl} from './grid-market.mjs?v=2'
+import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs?v=2'
+import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2'
+import {gridDecision} from './grid-decision.mjs?v=2'
+import {quarter} from './grid-reversal.mjs?v=2'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
 const time=value=>value?new Date(value+8*3600000).toISOString().slice(0,19).replace('T',' '):'—'
 const fmt=x=>x.toLocaleString('zh-CN',{maximumFractionDigits:4})
-const states={
-  BULL_RANGE:['震荡偏多','做多网格','4H快线高于慢线且两线向上，1H ADX低于25。'],
-  BEAR_RANGE:['震荡偏空','做空网格','4H快线低于慢线且两线向下，1H ADX低于25。'],
-  SIDEWAYS:['横盘震荡','中性网格','4H无明确方向，1H均线趋平且ADX低于20。'],
-  STRONG_TREND:['强趋势','暂停启动','ADX超过25且连续三根上升，复核已有网格风险。'],
-  TREND_INVALID:['趋势方向失效','暂停启动','原4H方向条件失效，反转仍待确认。'],
-  WAIT:['等待确认','暂缓启动','当前指标组合未满足启动条件。'],
-  DATA_INVALID:['数据异常','无有效建议','行情或指标无法验证。']
-}
 function oscillator(values) {
   const lo=Math.min(...values,c.adxRange),hi=Math.max(...values,c.adxTrend)
   const y=v=>75-65*(v-lo)/(hi-lo)
@@ -22,28 +15,43 @@ function oscillator(values) {
   return '<svg viewBox="0 0 440 84" aria-label="ADX独立纵轴">'+lines+'<polyline fill="none" stroke="#6c63a1" points="'+values.map((v,i)=>i*410/(values.length-1)+','+y(v)).join(' ')+'"/></svg>'
 }
 function expires(row) {
-  return row.data ? Math.min(row.data.ends[0]+hour,row.data.ends[1]+4*hour)+1+c.ingestionGraceMs : Infinity
+  const last=Math.max(row.spotQuarterly?.at(-1)?.end??0,row.futuresBars15m?.at(-1)?.end??0)
+  return last?last+quarter+1+c.ingestionGraceMs:Infinity
 }
-const isSpotValid=(row,busy)=>!!row.data&&!busy&&!row.error&&Date.now()<expires(row)&&row.data.state!=='DATA_INVALID'
-function card(symbol,row={},busy,opened) {
-  const stale=Date.now()>=expires(row)
-  const d=row.data, historical=!!row.error||busy||stale, key=historical?'DATA_INVALID':d?.state||'DATA_INVALID'
-  const [label,advice,reason]=states[key]
-  const m=d?.metrics
-  const source=row.error?(d?'更新失败 · 历史快照':'更新失败'):busy?'请求中':stale?'历史快照 · 等待最新收盘行情':d?'实时请求':'等待请求'
-  const checks=d?.checks.map(([name,value,threshold,pass])=>'<tr><th>'+esc(name)+'</th><td>'+esc(value)+'</td><td>'+esc(threshold)+'</td><td>'+(historical?'无法判断':pass?'满足':'不满足')+'</td></tr>').join('')
-  const dir=v=>v>0?'向上':v<0?'向下':'持平'
-  return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · '+symbol+'</b><small>'+source+'</small></header><h3 data-state="'+key+'">'+(busy?'正在核验':label)+'</h3><b>'+advice+'</b><p>'+esc(row.error||reason)+'</p>'+
-    (d?'<p>现货 1H 收盘参考价 '+fmt(d.price)+' USDT</p>':'')+
+const marks={PASS:'✓',FAIL:'✕',UNKNOWN:'?',NA:'—'}
+function checks(decision,opened,symbol) {
+  return decision.checklist.map(([group,items],i)=>'<details data-part="check'+i+'" '+
+    (opened.has(symbol+'check'+i)?'open':'')+'><summary>'+esc(group)+' · '+
+    items.filter(item=>item.status==='PASS').length+'/'+items.length+'项通过</summary><ul class="grid-checks">'+
+    items.map(item=>'<li><strong><span data-check="'+item.status+'">'+marks[item.status]+'</span> '+esc(item.name)+
+      '</strong><br>'+esc(item.actualValue)+' · '+esc(item.requiredValue)+'<br><small>'+
+      esc(item.reason)+'。'+esc(item.impact)+'</small></li>').join('')+'</ul></details>').join('')
+}
+function card(symbol,row={},busy,opened,decision) {
+  const d=decision.base, m=d?.metrics
+  const number=x=>Number.isFinite(x)?fmt(x):'—'
+  const next15=row.futuresBars15m?.at(-1)?.end??row.spotQuarterly?.at(-1)?.end
+  const candle=decision.quarterly
+  const candleDir=candle?(candle.close>candle.open?'阳':candle.close<candle.open?'阴':'平'):'—'
+  return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · '+symbol+
+    '</b><small>'+(busy?'正在更新':'北京时间 '+time(row.at))+'</small></header><h3>'+esc(decision.regime)+'</h3>'+
+    '<p>1H ADX '+number(m?.history.at(-1))+' · '+esc(decision.over)+' · '+esc(decision.shock)+'</p>'+
     quoteSummary(row,busy)+
-    '<small>数据'+(!historical&&d&&key!=='DATA_INVALID'?'有效':'待核验')+' · 最近成功 '+time(row.at)+'</small>'+
-    (d?'<small>1H 收盘 '+time(d.ends[0])+'<br>4H 收盘 '+time(d.ends[1])+'</small>':'')+
-    (m?'<h4>'+ (historical?'历史指标':'技术指标')+'</h4><p>4H EMA20 '+fmt(m.fast)+'（'+dir(m.df)+'） · EMA50 '+fmt(m.slow)+'（'+dir(m.ds)+'）<br>1H EMA50 三根变化 '+fmt(m.slope)+'%<br>ADX(14) '+m.history.map(fmt).join(' → ')+'（'+(m.history[0]<m.history[1]&&m.history[1]<m.history[2]?'持续上升':m.history[0]>m.history[1]&&m.history[1]>m.history[2]?'持续下降':'未形成单向变化')+'）</p>':'')+
-    '<details data-part="rules" '+(opened.has(symbol+'rules')?'open':'')+'><summary>条件核对与退出观察</summary>'+
-    (checks?'<div class="grid-scroll"><table><thead><tr><th>条件</th><th>实际值</th><th>阈值</th><th>结果</th></tr></thead><tbody>'+checks+'</tbody></table></div>':'<p>条件无法判断</p>')+
-    '<p>启动条件见对应状态的指标核对。定向网格在4H原方向消失或ADX≥25时暂停新开。中性网格在ADX≥20、均线不再趋平或4H出现方向时暂停新开。</p><p>退出观察：强趋势或原方向失效时复核已有网格。'+(!historical&&d?.risks.length?esc(d.risks.join('；')):'')+'</p></details>'+
-    executionCard()+
-    (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary><h4>4H K线</h4>'+candleSvg(d.f)+'<h4>1H K线</h4>'+candleSvg(d.h)+'<h4>1H ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
+    '<p>位置参考价 '+number(decision.price)+' USDT'+(decision.plan?.recommendation?.position!=null?
+      ' · 方案区间位置 '+number(decision.plan.recommendation.position*100)+'%':'')+'</p>'+
+    (decision.rangeHint?'<p>顺势观察区间 '+esc(decision.rangeHint)+' · '+number(decision.position*100)+'%'+
+      (decision.chasing?' · '+decision.chasing:'')+'</p>':'')+
+    '<h4>当前行动</h4><strong>'+esc(decision.action)+'</strong><p>'+esc(decision.disposition)+'</p>'+
+    '<h4>条件核对</h4>'+checks(decision,opened,symbol)+executionCard()+
+    '<h4>下一步操作</h4><p>'+esc(decision.next)+'</p>'+
+    (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary>'+
+      '<p>4H ATR '+number(decision.fourHour?.atr)+' · 1H ATR '+number(decision.hourly?.atr)+' · 1H RSI '+
+      number(decision.hourly?.rsi)+' · 15m ATR '+number(decision.quarterly?.atr)+' · 15m RSI '+number(decision.quarterly?.rsi)+'</p>'+
+      '<p>4H 支撑 / 压力 '+number(decision.levels4h?.support)+' / '+number(decision.levels4h?.resistance)+
+      '<br>1H 涨跌 '+number(decision.hourlyMove*100)+'% · 布林带 '+[decision.hourly?.lower,decision.hourly?.mid,decision.hourly?.upper].map(number).join(' / ')+
+      '<br>15m 收盘 '+time(next15)+' · '+candleDir+'线 · 结构低 / 高 '+number(decision.quarterLevels?.support)+' / '+
+      number(decision.quarterLevels?.resistance)+' · 布林带 '+[candle?.lower,candle?.mid,candle?.upper].map(number).join(' / ')+'</p>'+
+      '<h4>4H K线</h4>'+candleSvg(d.f)+'<h4>1H K线</h4>'+candleSvg(d.h)+'<h4>1H ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
 }
 function quoteSummary(row,busy) {
   const quote=freshQuote(row)
@@ -52,8 +60,8 @@ function quoteSummary(row,busy) {
   return '<p>币安 USDⓈ-M 永续最新价 '+fmt(quote.lastPrice)+' USDT<br>标记价格 '+fmt(quote.markPrice)+
     ' USDT · 最小价格步长 '+esc(quote.tickSize)+'<br><small>报价时间 '+time(quote.at)+'</small></p>'
 }
-const spotClient=marketClient()
-const client=withFutures(spotClient,futuresClient(fetch,Date.now,true),c.symbols,async symbols=>{
+const spotClient=marketClient(fetch,Date.now,12000,{quarterly:true})
+const client=withFutures(spotClient,futuresClient(fetch,Date.now,true,true),c.symbols,async symbols=>{
   const {symbols:contracts}=await spotClient.metadata(symbols)
   return Object.fromEntries(contracts.filter(item=>item.status==='TRADING').map(item=>[item.symbol,instrumentRules(item)]))
 })
@@ -65,21 +73,21 @@ function paint(rows,info) {
   displayRows=rows
   clearTimeout(expiryTimer)
   const now=Date.now()
-  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt]).filter(t=>t>now))
+  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt,row.spotQuote?.expiresAt]).filter(t=>t>now))
   if(!panel.hidden && !document.hidden && Number.isFinite(nextExpiry))
     expiryTimer=setTimeout(()=>paint(rows,info),nextExpiry-now)
   const opened=new Set()
   cards.querySelectorAll('details[data-part][open]').forEach(d=>opened.add(d.closest('[data-symbol]').dataset.symbol+d.dataset.part))
-  cards.innerHTML=c.symbols.map(s=>'<div data-symbol="'+s+'">'+card(s,displayRows[s],info.busy,opened)+'</div>').join('')
-  for (const root of cards.children) updateExecution(root)
+  const decisions=Object.fromEntries(c.symbols.map(s=>[s,gridDecision(rows[s]??{},{unavailable:info.busy})]))
+  cards.innerHTML=c.symbols.map(s=>'<div data-symbol="'+s+'">'+card(s,displayRows[s],info.busy,opened,decisions[s])+'</div>').join('')
+  for (const root of cards.children) renderExecution(root,decisions[root.dataset.symbol])
   refresh.disabled=info.busy||Date.now()<client.retryAt
   el('gridStatus').textContent=(info.busy?'正在请求 · ':'')+'最近请求 '+time(info.requested)+' · 下次自动刷新 '+time(info.next)
 }
 function updateExecution(root) {
   const symbol=root.dataset.symbol
   const row=displayRows[symbol]||{}
-  const valid=isSpotValid(row,displayInfo.busy)
-  return renderExecution(root,row,valid)
+  return renderExecution(root,gridDecision(row,{unavailable:displayInfo.busy}))
 }
 cards.addEventListener('click',event=>{
   const button=event.target.closest('[data-copy]')
@@ -87,7 +95,7 @@ cards.addEventListener('click',event=>{
   const root=button.closest('[data-symbol]')
   copyExecution(root,updateExecution(root))
 })
-const control=refreshControl({client,visible:()=>!document.hidden,paint})
+const control=refreshControl({client,visible:()=>!document.hidden,paint,atBoundary:quarter})
 function activate(on){
   clearTimeout(expiryTimer)
   document.body.classList.toggle('grid-mode',on)

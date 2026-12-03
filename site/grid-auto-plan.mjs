@@ -31,7 +31,7 @@ function ranges(hourly,fourHour,lookbacks,price) {
   return candidates
 }
 
-export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,exchangeRules,preferences={},account={}}) {
+export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,spotPrice,exchangeRules,preferences={},account={},reversal=null,locationFilter=false}) {
   const config={...AUTO_PLAN_DEFAULTS,...preferences}
   const {capital,maxLossPct,riskRewardTarget}=config
   const direction=directions[state]
@@ -43,7 +43,7 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   const bars=futures?futuresBars1h:spotBars?.hourly
   const fourHour=futures?futuresBars4h:spotBars?.fourHour
   const rules=futures?exchangeRules:spotBars?.rules
-  const basis=type=>futures?(type==='LATEST_PRICE'?quote.lastPrice:quote.markPrice):bars?.at(-1)?.close
+  const basis=type=>futures?(type==='LATEST_PRICE'?quote.lastPrice:quote.markPrice):spotPrice??bars?.at(-1)?.close
   const price=basis(config.triggerType), stopReference=basis(config.stopType)
   if(state==='DATA_INVALID'||!usable(bars,config.atrPeriod+1)||!rules||
       ![price,stopReference,Number(rules.tickSize),Number(rules.stepSize),rules.minQty,rules.minNotional].every(positive))
@@ -52,26 +52,39 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   if(![capital,maxLossPct,riskRewardTarget,config.preferredLeverage,config.maxLeverage].every(positive)||maxLossPct>100)
     return result('RISK_REJECTED','检查本金、风险预算和杠杆配置')
   const trueRanges=bars.slice(1).map((b,i)=>Math.max(b.high-b.low,Math.abs(b.high-bars[i].close),Math.abs(b.low-bars[i].close)))
-  const atr=smooth(trueRanges,config.atrPeriod,1/config.atrPeriod).at(-1)
+  const atr=reversal?.atr??smooth(trueRanges,config.atrPeriod,1/config.atrPeriod).at(-1)
   if(!positive(atr))return result('DATA_INVALID','ATR 无效，无法计算')
   const {tickSize,stepSize,minQty,minNotional}=rules
   const budget=capital*maxLossPct/100
   const fees=2*config.makerFee+2*config.slippageRate
   const closeCosts=2*(config.takerFee+config.slippageRate)
   const plans=[]
-  for(const [support,resistance,source] of ranges(bars,fourHour,config.rangeLookbacks,price)) {
-    const lower=roundToTick(support-config.rangeBufferATR*atr,tickSize,'down')
-    const upper=roundToTick(resistance+config.rangeBufferATR*atr,tickSize,'up')
+  const candidates=reversal?[[reversal.lower,reversal.upper,'15m 阶段极值与确认时的 1H 目标']]:
+    ranges(bars,fourHour,config.rangeLookbacks,price)
+  let validRange=false
+  for(const [support,resistance,source] of candidates) {
+    const lower=roundToTick(support-(reversal?0:config.rangeBufferATR*atr),tickSize,'down')
+    const upper=roundToTick(resistance+(reversal?0:config.rangeBufferATR*atr),tickSize,'up')
     const width=upper-lower
-    if(!(lower<price&&price<upper&&width>=config.minRangeATR*atr&&width<=config.maxRangeATR*atr))continue
+    if(!(lower>0&&width>=config.minRangeATR*atr&&width<=config.maxRangeATR*atr))continue
+    if(!locationFilter&&!(lower<price&&price<upper))continue
+    validRange=true
     const position=(price-lower)/width
     const [min,max]=entryZones[direction]
-    const ready=position>=min&&position<=max
+    const ready=reversal?position>0&&position<1:position>=min&&position<=max
     const trigger=buildTrigger({state,markPrice:price,lower,upper,tickSize,
       launchStatus:ready?'READY_FOR_REVIEW':'WAIT_PRICE',dataValid:true,priceType:config.triggerType})
     if(trigger.mode==='WAIT')continue
     const stops=priceStops({lower,upper,atr,tickSize,reference:stopReference,trigger:trigger.price,direction,buffer:config.stopBufferATR})
-    if(!stops.valid)continue
+    if(reversal) {
+      if(direction==='LONG')stops.top=upper
+      else stops.bottom=lower
+      stops.fields=direction==='LONG'?[['止盈',stops.top],['止损',stops.bottom]]:
+        [['止盈',stops.bottom],['止损',stops.top]]
+    }
+    const stopsReady=stops.bottom<stopReference&&stops.top>stopReference
+    if(!(stops.bottom<(trigger.price??stopReference)&&stops.top>(trigger.price??stopReference))||
+        (!locationFilter&&!stops.valid))continue
     const lowStress=stops.bottom-atr,highStress=stops.top+atr
     if(lowStress<=0)continue
     const lossPerUnit=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+highStress*closeCosts
@@ -97,13 +110,13 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
           const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count+
             (gridMode==='ARITHMETIC'?.025:0)
           plans.push({lower,upper,source,count,gridMode,net,leverage,investment,minimumInvestment,
-            orderQty,stressLoss,riskOK,rank,ready,trigger,stops,lowStress,highStress,position})
+            orderQty,stressLoss,riskOK,rank,ready:ready&&stopsReady,trigger,stops,lowStress,highStress,position})
         }
       }
     }
   }
   const best=plans.sort((a,b)=>Number(b.riskOK)-Number(a.riskOK)||Number(b.ready)-Number(a.ready)||a.rank-b.rank||a.leverage-b.leverage)[0]
-  if(!best)return result('WAIT_MARKET','没有同时满足区间、网格间距和每格净收益门槛的候选')
+  if(!best)return result('WAIT_MARKET','没有同时满足区间、网格间距和每格净收益门槛的候选',{validRange})
   const {stops,trigger}=best
   const profit=budget*riskRewardTarget
   const variants={PRICE:{unit:'USDT 价格',fields:stops.fields},
@@ -121,7 +134,7 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   let status=best.riskOK?(best.ready?'READY_FOR_REVIEW':'WAIT_PRICE'):'RISK_REJECTED'
   if(accountRejected)status='RISK_REJECTED'
   const executable=futures&&status==='READY_FOR_REVIEW'
-  const recommendation={...best,direction,atr,market,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
+  const recommendation={...best,direction,atr,market,minQty,minNotional,makerFee:config.makerFee,takerFee:config.takerFee,slippageRate:config.slippageRate,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
   const executionSettings={...EXECUTION_CONFIG,trigger:{...trigger,executable},mode,variants,stopType:config.stopType,
     priceBasis:futures?'FUTURES':'SPOT_CLOSE',capital}
   const riskFailures=[

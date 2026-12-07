@@ -1,9 +1,10 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
-import {marketClient,refreshControl} from './grid-market.mjs?v=2'
-import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs?v=2'
+import {marketClient,refreshControl} from './grid-market.mjs?v=feeds-1'
+import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs?v=feeds-1'
 import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2'
-import {gridDecision} from './grid-decision.mjs?v=2'
+import {gridDecision} from './grid-decision.mjs?v=feeds-1'
 import {quarter} from './grid-reversal.mjs?v=2'
+import {okxMarketClient} from './okx-market.mjs'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
 const time=value=>value?new Date(value+8*3600000).toISOString().slice(0,19).replace('T',' '):'—'
@@ -15,7 +16,7 @@ function oscillator(values) {
   return '<svg viewBox="0 0 440 84" aria-label="ADX独立纵轴">'+lines+'<polyline fill="none" stroke="#6c63a1" points="'+values.map((v,i)=>i*410/(values.length-1)+','+y(v)).join(' ')+'"/></svg>'
 }
 function expires(row) {
-  const last=Math.max(row.spotQuarterly?.at(-1)?.end??0,row.futuresBars15m?.at(-1)?.end??0)
+  const last=Math.max(row.spotQuarterly?.at(-1)?.end??0,row.futuresBars15m?.at(-1)?.end??0,row.reference?.quarterly?.at(-1)?.end??0)
   return last?last+quarter+1+c.ingestionGraceMs:Infinity
 }
 const marks={PASS:'✓',FAIL:'✕',UNKNOWN:'?',NA:'—'}
@@ -30,14 +31,14 @@ function checks(decision,opened,symbol) {
 function card(symbol,row={},busy,opened,decision) {
   const d=decision.base, m=d?.metrics
   const number=x=>Number.isFinite(x)?fmt(x):'—'
-  const next15=row.futuresBars15m?.at(-1)?.end??row.spotQuarterly?.at(-1)?.end
+  const next15=decision.quarterly?.end
   const candle=decision.quarterly
   const candleDir=candle?(candle.close>candle.open?'阳':candle.close<candle.open?'阴':'平'):'—'
   return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · '+symbol+
     '</b><small>'+(busy?'正在更新':'北京时间 '+time(row.at))+'</small></header><h3>'+esc(decision.regime)+'</h3>'+
     '<p>1H ADX '+number(m?.history.at(-1))+' · '+esc(decision.over)+' · '+esc(decision.shock)+'</p>'+
-    quoteSummary(row,busy)+
-    '<p>位置参考价 '+number(decision.price)+' USDT'+(decision.plan?.recommendation?.position!=null?
+    quoteSummary(row,busy,decision.marketSource)+
+    '<p>位置参考价 '+number(decision.price)+' USDT · '+esc(decision.marketSource)+(decision.plan?.recommendation?.position!=null?
       ' · 方案区间位置 '+number(decision.plan.recommendation.position*100)+'%':'')+'</p>'+
     (decision.rangeHint?'<p>顺势观察区间 '+esc(decision.rangeHint)+' · '+number(decision.position*100)+'%'+
       (decision.chasing?' · '+decision.chasing:'')+'</p>':'')+
@@ -53,10 +54,15 @@ function card(symbol,row={},busy,opened,decision) {
       number(decision.quarterLevels?.resistance)+' · 布林带 '+[candle?.lower,candle?.mid,candle?.upper].map(number).join(' / ')+'</p>'+
       '<h4>4H K线</h4>'+candleSvg(d.f)+'<h4>1H K线</h4>'+candleSvg(d.h)+'<h4>1H ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
 }
-function quoteSummary(row,busy) {
+function quoteSummary(row,busy,source) {
   const quote=freshQuote(row)
   if (busy) return '<p>正在核验币安 USDⓈ-M 永续报价</p>'
-  if (!quote) return '<p>合约报价不可用 · '+esc(row.quoteError||(row.error?'行情更新失败':row.quote?'报价已过期，请刷新行情':'等待合约行情'))+'</p>'
+  if(source==='OKX 永续') {
+    const r=row.reference
+    return '<p>'+esc(r.instId)+' · OKX 永续观察<br>最新 '+fmt(r.lastPrice)+' USDT · 标记 '+
+      fmt(r.markPrice)+' USDT<br><small>报价时间 '+time(r.at)+' · 币安参数待刷新</small></p>'
+  }
+  if (!quote||source!=='Binance 永续') return '<p>合约报价不可用 · '+esc(row.quoteError||(row.futuresBarsError||row.referenceError||(row.error?'行情更新失败':row.quote?'报价过期或K线未齐':'等待合约行情')))+'</p>'
   return '<p>币安 USDⓈ-M 永续最新价 '+fmt(quote.lastPrice)+' USDT<br>标记价格 '+fmt(quote.markPrice)+
     ' USDT · 最小价格步长 '+esc(quote.tickSize)+'<br><small>报价时间 '+time(quote.at)+'</small></p>'
 }
@@ -64,7 +70,7 @@ const spotClient=marketClient(fetch,Date.now,12000,{quarterly:true})
 const client=withFutures(spotClient,futuresClient(fetch,Date.now,true,true),c.symbols,async symbols=>{
   const {symbols:contracts}=await spotClient.metadata(symbols)
   return Object.fromEntries(contracts.filter(item=>item.status==='TRADING').map(item=>[item.symbol,instrumentRules(item)]))
-})
+},okxMarketClient())
 const cards=el('gridCards')
 let displayRows={}, displayInfo={}
 let expiryTimer
@@ -73,7 +79,7 @@ function paint(rows,info) {
   displayRows=rows
   clearTimeout(expiryTimer)
   const now=Date.now()
-  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt,row.spotQuote?.expiresAt]).filter(t=>t>now))
+  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt,row.spotQuote?.expiresAt,row.reference?.expiresAt]).filter(t=>t>now))
   if(!panel.hidden && !document.hidden && Number.isFinite(nextExpiry))
     expiryTimer=setTimeout(()=>paint(rows,info),nextExpiry-now)
   const opened=new Set()

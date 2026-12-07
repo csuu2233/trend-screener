@@ -41,10 +41,10 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly
     return {serverTime,bars}
   }, metadata(symbols){
     return request('/exchangeInfo?'+new URLSearchParams({symbols:JSON.stringify(symbols)}))
-  }, async load(receive,{full=true}={}) {
+  }, async load(receive,{full=true,symbols=c.symbols}={}) {
     const {serverTime}=await request('/time')
     if (!Number.isSafeInteger(serverTime) || Math.abs(now()-serverTime)>300000) throw Error('行情服务器时间异常')
-    await Promise.all(c.symbols.map(async symbol=>{
+    await Promise.all(symbols.map(async symbol=>{
       try {
         const get=async(interval,step)=>{
           const key=symbol+interval, old=candleCache.get(key)

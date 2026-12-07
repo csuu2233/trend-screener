@@ -80,25 +80,31 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
     })))
   }}
 }
-export function withFutures(spot,futures,symbols,spotRules) {
+export function withFutures(spot,futures,symbols,spotRules,reference) {
   let cache
-  return {get retryAt(){return spot.retryAt}, async load(receive,options) {
-    const contract=futures.load(symbols,options).catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
+  return {get retryAt(){return reference?0:spot.retryAt}, async load(receive,options) {
+    const quotes=await futures.load(symbols,options)
+      .catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
+    const complete=row=>row?.quote&&row.futuresBars1h&&row.futuresBars4h&&row.futuresBars15m
+    const missing=symbols.filter(s=>!complete(quotes[s]))
+    const references=reference&&missing.length?await reference.swapRows(missing,options)
+      .catch(error=>Object.fromEntries(missing.map(s=>[s,{error:error.message}]))):{}
+    const spotSymbols=missing.filter(s=>!references[s]?.quarterly)
     const spotRows={}
-    try {await spot.load((symbol,row)=>{spotRows[symbol]=row},options)}
-    catch(error){for(const symbol of symbols)spotRows[symbol]={error:error.message}}
-    const quotes=await contract
-    if(spotRules&&symbols.some(s=>spotRows[s]?.data)) {
-      if (!cache || cache.expires<=Date.now()) {
-        try{cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}}catch{cache=null}
-      }
+    if(spotSymbols.length) {
+      try {await spot.load((symbol,row)=>{spotRows[symbol]=row},{...options,symbols:spotSymbols})}
+      catch(error){for(const symbol of spotSymbols)spotRows[symbol]={error:error.message}}
+    }
+    if(spotRules&&spotSymbols.some(s=>spotRows[s]?.data)&&(!cache||cache.expires<=Date.now())) {
+      try {cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}} catch {cache=null}
     }
     for (const symbol of symbols) {
       const {error,...spotRow}=spotRows[symbol]??{}
       const quoteRow=quotes[symbol]??{}
-      const futuresReady=quoteRow.futuresBars1h&&quoteRow.futuresBars4h&&quoteRow.futuresBars15m
-      receive(symbol,{...spotRow,...quoteRow,spotRules:cache?.data[symbol],
-        error:futuresReady?null:error,spotError:error,at:spotRow.at??quoteRow.quote?.at})
+      const alternative=references[symbol]
+      receive(symbol,{...spotRow,...quoteRow,reference:alternative?.quarterly?alternative:null,
+        referenceError:alternative?.error,spotRules:cache?.data[symbol],error,
+        at:complete(quoteRow)?quoteRow.quote.at:alternative?.at??spotRow.at??quoteRow.quote?.at})
     }
   }}
 }

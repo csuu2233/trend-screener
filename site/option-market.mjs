@@ -1,5 +1,7 @@
 import {marketClient} from './grid-market.mjs?v=eth-option-1'
 import {DAY,HOUR} from './option-engine.mjs'
+import {okxMarketClient} from './okx-market.mjs'
+import {deribitReferenceClient} from './deribit-reference.mjs'
 
 const base='https://www.okx.com'
 const family='ETH-USD'
@@ -26,11 +28,13 @@ export function mergeChain(instruments,summaries,tickers,marks,tickBands=[]) {
 
 export function optionClient(fetcher=fetch,now=Date.now) {
   const spot=marketClient(fetcher,now)
-  let waitUntil=0, metadata
+  const okxSpot=okxMarketClient(fetcher,now)
+  const deribit=deribitReferenceClient(fetcher,now)
+  let waitUntil=0, spotRetryAt=0, metadata
   async function request(path,params={}) {
     const response=await fetcher(base+'/api/v5/'+path+'?'+new URLSearchParams(params),
       {cache:'no-store',signal:AbortSignal.timeout(10000)})
-    if(response.status===429){
+    if([429,451].includes(response.status)){
       const retry=response.headers.get('Retry-After')
       waitUntil=now()+(retry&&Number.isFinite(+retry)?Math.max(1000,1000*Number(retry)):60000)
     }
@@ -63,18 +67,38 @@ export function optionClient(fetcher=fetch,now=Date.now) {
     if(!optionChain.length)optionErrors.push('OKX 未返回可核验的 ETH CM 合约')
     return {serverTime,optionChain,indexPrice:number(benchmark?.idxPx),indexTime:number(benchmark?.ts),okxReceived:now(),optionErrors}
   }
-  return {get retryAt(){return Math.max(spot.retryAt,waitUntil)},refreshQuotes:()=>derivatives(false),async load(receive) {
+  const withReference=async full=>{
+    const options=await derivatives(full).catch(error=>({optionError:error.message}))
+    const fresh=value=>Number.isFinite(value)&&value<=now()+10000&&now()-value<120000
+    const usable=fresh(options.indexTime)&&options.optionChain?.some(c=>
+      c.type==='C'&&c.iv>0&&c.bid>0&&fresh(c.greeksTime)&&fresh(c.quoteTime))
+    if(usable)return {...options,deribitReference:null,deribitError:null}
+    const fallback=await deribit().then(value=>({deribitReference:value,deribitError:null}),
+      error=>({deribitReference:null,deribitError:error.message}))
+    return {...options,...fallback}
+  }
+  async function trendCandles() {
+    const frames=[['1d',DAY],['4h',4*HOUR],['1h',HOUR]]
+    let primaryError
+    if(now()>=spotRetryAt) {
+      try {return {...await spot.barsFor('ETHUSDT',frames),source:'Binance 现货'}}
+      catch(error){primaryError=error.message;spotRetryAt=now()+60000}
+    }
+    try {return await okxSpot.barsFor('ETH-USDT',frames)}
+    catch(error){throw Error([primaryError&&'Binance '+primaryError,'OKX '+error.message].filter(Boolean).join('；'))}
+  }
+  return {get retryAt(){return 0},refreshQuotes:()=>withReference(false),async load(receive) {
     const calendar=fetcher('./events.json',{signal:AbortSignal.timeout(15000)})
       .then(r=>r.ok?r.json():null).catch(()=>null)
     const [candles,options,eventCalendar]=await Promise.all([
-      spot.barsFor('ETHUSDT',[['1d',DAY],['4h',4*HOUR],['1h',HOUR]])
+      trendCandles()
         .then(value=>({value})).catch(error=>({error:error.message})),
-      derivatives(true).catch(error=>({optionError:error.message})),
+      withReference(true),
       calendar
     ])
-    if(candles.error){receive('ETH',{error:'现货行情：'+candles.error});return}
-    const {serverTime,bars:[dailyBars,fourHourBars,hourlyBars]}=candles.value
-    receive('ETH',{dailyBars,fourHourBars,hourlyBars,candleTime:serverTime,
+    if(candles.error){receive('ETH',{candleError:'现货行情：'+candles.error,received:now(),eventCalendar,...options});return}
+    const {serverTime,source,bars:[dailyBars,fourHourBars,hourlyBars]}=candles.value
+    receive('ETH',{dailyBars,fourHourBars,hourlyBars,candleSource:source,candleTime:serverTime,
       received:now(),eventCalendar,...options})
   }}
 }

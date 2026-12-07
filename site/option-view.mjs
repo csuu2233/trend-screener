@@ -1,7 +1,7 @@
 import {OPTION_CONFIG as c,HOUR,DAY} from './option-engine.mjs?v=2.0'
 import {recommendCoveredCall,fresh} from './option-plan.mjs?v=2.0'
 import {buildOptionAction,optionPrice,settlementLossETH} from './option-action.mjs?v=2.0'
-import {optionClient} from './option-market.mjs?v=1.1-atm'
+import {optionClient} from './option-market.mjs?v=feeds-1'
 import {refreshControl} from './grid-market.mjs?v=eth-option-1'
 
 const el=id=>document.getElementById(id)
@@ -64,7 +64,8 @@ function paint(nextRows,nextInfo) {
   rows=nextRows;info=nextInfo
   clearTimeout(expiryTimer)
   const spot=rows.ETH??{}
-  const row=quoteUpdate&&quoteUpdate.received===spot.received?{...spot,...quoteUpdate.data}:spot
+  const row=quoteUpdate&&quoteUpdate.received===spot.received?
+    {...spot,optionChain:undefined,serverTime:undefined,indexPrice:undefined,indexTime:undefined,...quoteUpdate.data}:spot
   const now=Date.now(),spotNow=row.candleTime+(now-row.received)
   const okxNow=Number.isFinite(row.serverTime)?row.serverTime+(now-row.okxReceived):now
   const marginOK=el('optionMargin').checked?false:undefined
@@ -74,7 +75,9 @@ function paint(nextRows,nextInfo) {
   const stale=lastCandidate&&(!fresh(lastCandidate.quoteTime,okxNow)||!fresh(lastCandidate.greeksTime,okxNow)||!fresh(row.indexTime,okxNow))
   const holdingId=el('optionHolding').value.trim()
   const action=buildOptionAction({...row,plan,serverTime:okxNow,holdingId,marginOK,staleContract:stale?lastCandidate:null})
+  const deribit=row.deribitReference?.expiresAt>now?row.deribitReference:null
   const delay=Math.min(...[
+    row.deribitReference?.expiresAt-now,
     ...[[row.hourlyBars,HOUR],[row.fourHourBars,4*HOUR],[row.dailyBars,DAY]].map(([bars,step])=>bars?.at(-1).end+1+step+c.barGraceMs-spotNow),
     ...[row.indexTime,plan.observation?.quoteTime,plan.observation?.greeksTime].map(t=>t+c.maxQuoteAgeMs+1-okxNow)
   ].filter(n=>n>0))
@@ -83,10 +86,10 @@ function paint(nextRows,nextInfo) {
   quotes.disabled=refresh.disabled||!row.received
   el('optionStatus').textContent=(info.busy||quoteBusy?'正在获取行情 · ':'')+'完整行情 '+time(info.requested)+
     ' · 下次自动刷新 '+time(info.next)+' · 报价更新 '+time(row.okxReceived)+'（北京时间）'
-  const error=row.error||(quoteError?.received===spot.received?quoteError?.message:null)||row.optionError
+  const error=row.error||row.candleError||(quoteError?.received===spot.received?quoteError?.message:null)||row.optionError
   const risk=action.risk
   const marketRisk=plan.trend.state==='DATA_INVALID'?'待核验':risk.halt?'极高':risk.cap<=.3?'高':risk.cap<.8?'中':'低'
-  const summary=list([['市场状态',risk.conflict?'趋势冲突':states[plan.trend.state]],['市场风险',marketRisk],
+  const summary=list([['趋势K线来源',row.candleSource??'待核验'],['市场状态',risk.conflict?'趋势冲突':states[plan.trend.state]],['市场风险',marketRisk],
     ['机会评分',action.score==null?'待核验':action.score+'/100'],['基础备兑比例',pct(risk.base)],
     ['风控上限',pct(risk.cap)],['最终建议备兑比例',pct(action.coverage)],
     ['ETH 指数',fmt(plan.indexPrice,2)+' USD'],['4H ADX / 压力位',fmt(plan.trend.adx,2)+' / '+fmt(plan.trend.resistance,2)],
@@ -108,10 +111,16 @@ function paint(nextRows,nextInfo) {
     (exit.expiresSoon?para('实际持仓到期不足24小时，复核结算条件。'):'')+
     (loss!=null?para('以 1 ETH 名义敞口模拟，结算扣除 '+eth(loss)+'，费用另计。'):'')+
     para('60% 为毛权利金衰减目标。实际持仓按真实成交价、回购价和费用复核。')
+  const fallback=deribit?card('Deribit ETH 币本位期权 · 独立参考',
+    para('OKX 报价待核验。以下合约、IV 与买卖报价均来自 Deribit，仅供观察。')+
+    list([['合约',deribit.id],['到期（北京时间）',time(deribit.expiry)],['行权价',fmt(deribit.strike,2)+' USD'],
+      ['标记 IV',pct(deribit.iv)],['Delta',fmt(deribit.delta,3)],['买一 / 卖一',eth(deribit.bid)+' / '+eth(deribit.ask)],
+      ['报价时间（北京时间）',time(deribit.at)]])):
+    row.deribitReference||row.deribitError?card('Deribit 参考报价',para(row.deribitReference?'参考报价已过期，请刷新。':row.deribitError)):''
   el('optionResult').innerHTML=card('当前综合决策',para(action.action)+para(plan.reason)+summary+changes+eventLines+
       (error?para(error):'')+(row.optionErrors??[]).map(para).join(''))+
     card('三层条件 Checklist',checklist(plan.checks)+para(plan.diagnostics.map(([label,n])=>label+' '+n).join(' · ')))+
-    card('最终交易行动卡',contract.html)+card('下一步与持仓管理',body)
+    card('最终交易行动卡',contract.html)+fallback+card('下一步与持仓管理',body)
   copyText=action.ready&&!info.busy&&!quoteBusy&&!error?
     ['备兑准备方案 · 待账户复核',...contract.fields.map(([k,v])=>k+' '+v),action.nextAction].join('\n'):''
   copy.hidden=!copyText
@@ -131,7 +140,7 @@ quotes.onclick=async()=>{
   quoteBusy=true;quoteError=null
   const received=rows.ETH?.received
   paint(rows,info)
-  try{quoteUpdate={received,data:{...await client.refreshQuotes(),optionError:null}}}
+  try{quoteUpdate={received,data:{optionError:null,...await client.refreshQuotes()}}}
   catch(error){quoteError={received,message:'期权报价刷新失败：'+error.message}}
   finally{quoteBusy=false;paint(rows,info)}
 }

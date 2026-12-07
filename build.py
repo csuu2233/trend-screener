@@ -37,10 +37,18 @@ def build_market(key: str, shard: tuple[int, int] | None = None) -> dict:
         failures = []
         reasons = Counter()
         daily_ok = 0
+        source_counts = Counter()
         latest_daily_date = ""
         for i, item in enumerate(universe, 1):
             try:
-                daily = adapter.daily(item)
+                if key == "crypto":
+                    daily, hour, minute15, item, source_errors = adapter.histories(item)
+                    source_counts[item["data_source"]] += 1
+                    if source_errors:
+                        reasons["行情备源切换或缺失"] += 1
+                else:
+                    daily = adapter.daily(item)
+                    hour = minute15 = None
                 if len(daily) < 60:
                     raise ValueError("日线不足60根")
                 daily_ok += 1
@@ -48,11 +56,12 @@ def build_market(key: str, shard: tuple[int, int] | None = None) -> dict:
                 for strategy_id, signal in scan_strategies(daily, key).items():
                     if strategy_id not in reversion_pools:
                         strategies[strategy_id].append({**item, **signal})
-                hour = None
-                minute15 = None
-                try:
-                    hour = adapter.hour(item)
-                except Exception:
+                if key != "crypto":
+                    try:
+                        hour = adapter.hour(item)
+                    except Exception:
+                        reasons["60分钟不可用"] += 1
+                elif hour is None:
                     reasons["60分钟不可用"] += 1
                 observed = daily.datetime.iloc[-1]
                 period_bars = {"hourly": hour, "daily": daily,
@@ -62,9 +71,12 @@ def build_market(key: str, shard: tuple[int, int] | None = None) -> dict:
                     for strategy_id, signal in scan_reversion_pool(bars, daily, key, pool).items():
                         reversion_pools[strategy_id][pool].append({**item, **signal, "pool": pool})
                 if hour is not None and trend(hour)["ok"]:
-                    try:
-                        minute15 = adapter.quarter_hour(item)
-                    except Exception:
+                    if key != "crypto":
+                        try:
+                            minute15 = adapter.quarter_hour(item)
+                        except Exception:
+                            reasons["15分钟不可用"] += 1
+                    elif minute15 is None:
                         reasons["15分钟不可用"] += 1
                 found = scan_one(daily, hour, minute15, key)
                 for pool, result in found.items():
@@ -84,7 +96,7 @@ def build_market(key: str, shard: tuple[int, int] | None = None) -> dict:
                 items.sort(key=lambda x: x["symbol"])
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         payload = {
-            "market": key, "label": adapter.label, "source": adapter.source,
+            "market": key, "label": adapter.label, "source": adapter.source_summary(source_counts) if key == "crypto" else adapter.source,
             "generated_at": now, "universe_count": len(universe),
             "latest_daily_date": latest_daily_date,
             "daily_data_count": daily_ok, "failed_count": len(failures),

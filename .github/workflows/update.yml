@@ -103,9 +103,21 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/crypto
+          key: crypto-rank-${{ github.run_id }}
+          restore-keys: crypto-rank-
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
       - run: python build.py --market crypto
+        env:
+          COINGECKO_DEMO_API_KEY: ${{ secrets.COINGECKO_DEMO_API_KEY }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('cache/crypto/ranking.json') != ''
+        with:
+          path: cache/crypto
+          key: crypto-rank-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: snapshot-crypto

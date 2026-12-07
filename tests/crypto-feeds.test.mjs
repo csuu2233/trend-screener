@@ -74,3 +74,13 @@ test('OKX spot replaces all trend bars while Deribit stays outside OKX order dat
     assert.equal(data.deribitReference.bid,.05)
   })
 })
+
+test('expired quote keeps same-exchange closed K-lines as observation',async()=>{
+  const client=okxMarketClient(input=>Response.json({code:'0',data:okxResponse(new URL(input))}),()=>now)
+  const {BTCUSDT:reference}=await client.swapRows(['BTCUSDT'])
+  const result=gridDecision({reference:{...reference,expiresAt:now}},{now})
+  assert.equal(result.marketSource,'OKX 永续收盘K线')
+  assert.equal(result.price,101)
+  assert.equal(result.plan,null)
+  assert.match(result.next,/过期/)
+})

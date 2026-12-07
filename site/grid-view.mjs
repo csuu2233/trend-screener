@@ -2,7 +2,7 @@ import {GRID_CONFIG as c} from './grid-engine.mjs'
 import {marketClient,refreshControl} from './grid-market.mjs?v=feeds-1'
 import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs?v=feeds-1'
 import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2'
-import {gridDecision} from './grid-decision.mjs?v=feeds-1'
+import {gridDecision} from './grid-decision.mjs?v=feeds-2'
 import {quarter} from './grid-reversal.mjs?v=2'
 import {okxMarketClient} from './okx-market.mjs'
 const el=id=>document.getElementById(id)

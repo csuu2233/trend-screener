@@ -19,17 +19,25 @@ const opt=(name,value,threshold)=>check(name,value==null?'NA':value?'PASS':'FAIL
 export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',preferences={}}={}) {
   const hour=quarter*4
   const triple=(h,f,q)=>validBars(h,hour,now)&&validBars(f,4*hour,now)&&validBars(q,quarter,now)
-  const futures=row.quote?.expiresAt>now&&triple(row.futuresBars1h,row.futuresBars4h,row.futuresBars15m)
+  const binanceBars=triple(row.futuresBars1h,row.futuresBars4h,row.futuresBars15m)
+  const futures=row.quote?.expiresAt>now&&binanceBars
   const alt=row.reference
-  const okx=!futures&&alt?.expiresAt>now&&triple(alt.hourly,alt.fourHour,alt.quarterly)
-  const marketSource=futures?'Binance 永续':okx?'OKX 永续':row.spotQuarterly?'Binance 现货':'来源待核验'
-  const h=futures?row.futuresBars1h:okx?alt.hourly:row.spotHourly
-  const f=futures?row.futuresBars4h:okx?alt.fourHour:row.spotFourHour
-  const q=futures?row.futuresBars15m:okx?alt.quarterly:row.spotQuarterly
+  const okxBars=alt&&triple(alt.hourly,alt.fourHour,alt.quarterly)
+  const okxLive=okxBars&&alt.expiresAt>now
+  const spotBars=triple(row.spotHourly,row.spotFourHour,row.spotQuarterly)
+  const useBinance=futures||!okxLive&&binanceBars&&!spotBars
+  const okx=!useBinance&&okxBars&&(okxLive||!spotBars)
+  const observationOnly=okx||useBinance&&!futures
+  const marketSource=useBinance?(futures?'Binance 永续':'Binance 永续收盘K线'):
+    okx?(okxLive?'OKX 永续':'OKX 永续收盘K线'):row.spotQuarterly?'Binance 现货':'来源待核验'
+  const h=useBinance?row.futuresBars1h:okx?alt.hourly:row.spotHourly
+  const f=useBinance?row.futuresBars4h:okx?alt.fourHour:row.spotFourHour
+  const q=useBinance?row.futuresBars15m:okx?alt.quarterly:row.spotQuarterly
   const valid=!unavailable&&!row.error&&triple(h,f,q)
   const base=h?.length>=250&&f?.length>=250?analyze(h,f):null
   const s=h?.length&&q?.length?reversalSignals(h,q):null
-  const price=futures?row.quote.markPrice:okx?alt.markPrice:row.spotQuote?.expiresAt>now?row.spotQuote.price:q?.at(-1)?.close
+  const price=futures?row.quote.markPrice:okx&&okxLive?alt.markPrice:
+    !observationOnly&&row.spotQuote?.expiresAt>now?row.spotQuote.price:q?.at(-1)?.close
   const trend=base?.checks.find(([name,,,pass])=>name==='4H 多头'&&pass)?'BULL':
     base?.checks.find(([name,,,pass])=>name==='4H 空头'&&pass)?'BEAR':base?'FLAT':null
   const state=base?.state==='STRONG_TREND'?({BULL:'STRONG_BULL',BEAR:'STRONG_BEAR',FLAT:'WAIT'})[trend]:
@@ -61,7 +69,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',p
     minRangeATR:0,maxRangeATR:Infinity,stopBufferATR:r.stopATR,
     targetSpacingATR:r.targetSpacing,minSpacingATR:r.minSpacing,maxSpacingATR:r.maxSpacing}
   const reversed=rev&&generateAutoPlan({...inputs,state:d,reversal:rev,preferences:reverseConfig})
-  const candidate=okx?null:signal?reversed:trendPlan
+  const candidate=observationOnly?null:signal?reversed:trendPlan
   const rec=candidate?.recommendation, risk=candidate?.riskEstimate
   const rules=futures?row.exchangeRules:row.spotRules
   const verifiedRules=rules&&[rules.tickSize,rules.stepSize,rules.minQty,rules.minNotional].every(x=>Number.isFinite(+x)&&+x>0)
@@ -74,7 +82,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',p
   const activeExit=!!(activeReversal&&rev&&(signal.side*(price-signal.confirmed.target)>=0||
     signal.side*(price-signal.extreme)<=-r.stopATR*signal.confirmed.atr))
   let action=pause, disposition='暂停', next=candidate?.reasons?.[0]??'等下一根完整15m收盘后复核。'
-  if(!valid || (!verifiedRules&&!okx)) {
+  if(!valid || (!verifiedRules&&!observationOnly)) {
     action=notReady;disposition='待人工复核'
     next=row.error||row.quarterError||row.futuresBarsError||
       (!valid?'等待三个周期的连续完整K线，或手动刷新。':'交易步长或最小订单规格缺失，请刷新并在币安核验。')
@@ -83,9 +91,10 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',p
     next=(signal.side===1?'等待15m收盘突破':'等待15m收盘跌破')+
       (obs?.level?' '+fmt(obs.level)+' USDT':'尚待确认的次级结构位')+
       '，且阶段极值 '+fmt(signal.extreme)+' USDT 保持有效。'
-  } else if(okx) {
-    action=notReady;disposition='OKX 永续观察 · 币安待核验'
-    next='基于 OKX 标记价及同源收盘K线观察。币安恢复后重新生成该平台的网格参数。'
+  } else if(observationOnly) {
+    action=notReady;disposition=marketSource+' · 仅观察'
+    next=okxLive?'基于 OKX 标记价及同源收盘K线观察。币安恢复后重新生成该平台的网格参数。':
+      '实时标记价已过期，当前基于已收盘K线观察。刷新并取得币安有效报价后再计算参数。'
   } else if(activeExit) {
     next='价格已到达逆势终止边界，复核已有网格退出。'
   } else if(rec && !risk.passed) {
@@ -98,7 +107,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',p
     disposition=futures?'立即启动候选 · 待账户复核':'现货参考 · 待人工复核'
     next='在币安复核同一 USDT 合约的可用资金、最低投入和强平距离。'
   }
-  if(valid&&okx&&signal&&!activeReversal)next+=' 当前为 OKX 观察，币安参数待刷新。'
+  if(valid&&observationOnly&&signal&&!activeReversal)next+=' 当前为 '+marketSource+'观察，币安参数待刷新。'
   if(activeReversal) next+=' 逆势观察截止 '+new Date(signal.confirmed.at+r.expiryMs+8*3600000).toISOString().slice(0,16).replace('T',' ')+'（北京时间）。'
   if(fourHourReversed)next+=' 4H已形成新方向，复核原逆势网格退出；当前按顺势条件评估。'
   if(recentExit)next+=' '+recentExit+'。如形成新的4H趋势，按当下状态重新评估。'
@@ -146,7 +155,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='C',p
       check('止损及强平距离','UNKNOWN',rec?'最大累积 '+fmt(rec.orderQty*rec.count)+' 币，强平价待核验':'—',
         '以实际强平价复核止损压力边界','公开行情无账户强平价及可用保证金','待人工复核'),
       check('行情有效',valid&&futures?'PASS':valid?'UNKNOWN':'FAIL',
-        futures?'USDⓈ-M USDT 永续标记价':okx?'OKX USDT 永续标记价 · 仅观察':valid?'现货参考':'缺失、异常或过期','三个已收盘周期及新鲜合约报价',
+        futures?'USDⓈ-M USDT 永续标记价':observationOnly?marketSource+' · 仅观察':valid?'现货参考':'缺失、异常或过期','三个已收盘周期及新鲜合约报价',
         futures?'行情校验通过':row.quoteError||row.quarterError||'等待有效合约行情','异常行情阻止执行')
     ]]
   ]

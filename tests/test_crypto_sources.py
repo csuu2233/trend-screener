@@ -67,3 +67,30 @@ class CryptoSourcesTest(unittest.TestCase):
         self.assertEqual(len(frame), 2)
         self.assertEqual(frame.datetime.iloc[-1], pd.Timestamp(end - step, unit="ms"))
         self.assertEqual(frame.amount.iloc[-1], 3600)
+
+    def test_damaged_scan_keeps_previous_crypto_snapshot(self):
+        import build
+
+        old = {"daily_data_count": 61, "generated_at": "previous"}
+        out = Path(self.directory.name)
+        target = out / "crypto.json"
+        target.write_text(json.dumps(old), encoding="utf-8")
+        daily = pd.DataFrame({"datetime": pd.date_range("2026-01-01", periods=60), "close": [100] * 60})
+        items = [{"symbol": str(i), "data_source": "OKX"} for i in range(4)]
+
+        def histories(item):
+            if item["symbol"] == "0":
+                return daily, None, None, item, []
+            raise RuntimeError("public endpoint unavailable")
+
+        with patch.object(build, "OUT", out), patch.dict(build.ADAPTERS, {"crypto": lambda _: self.adapter}), \
+             patch.object(self.adapter, "universe", return_value=items), \
+             patch.object(self.adapter, "histories", side_effect=histories), \
+             patch.object(build, "scan_strategies", return_value={}), \
+             patch.object(build, "scan_reversion_pool", return_value={}), \
+             patch.object(build, "aggregate", return_value=daily), \
+             patch.object(build, "complete_periods", return_value=daily), \
+             patch.object(build, "scan_one", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "保留上次快照"):
+                build.build_market("crypto")
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), old)

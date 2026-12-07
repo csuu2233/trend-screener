@@ -110,6 +110,10 @@ def build_market(key: str, shard: tuple[int, int] | None = None) -> dict:
         if not daily_ok:
             raise RuntimeError(f"{key}: no daily data; previous snapshot retained")
         path = OUT / "parts" / f"{key}-{shard[0]}.json" if shard else OUT / f"{key}.json"
+        if key == "crypto" and path.exists():
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            if 2 * daily_ok < max(len(universe), previous.get("daily_data_count", 0)):
+                raise RuntimeError(f"加密行情覆盖不足（本次 {daily_ok}/{len(universe)}），保留上次快照")
         write_json(path, payload)
         return {"ok": True, "generated_at": now, "matches": {p: len(selected[p]) for p in POOLS},
                 "covered": daily_ok, "universe": len(universe)}
@@ -140,6 +144,8 @@ def main():
             traceback.print_exc()
         write_json(status_path, status)
     print("Build status:", json.dumps(status, ensure_ascii=False))
+    if args.market == "crypto" and not status["crypto"]["ok"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

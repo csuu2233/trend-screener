@@ -170,6 +170,7 @@ class Crypto:
         self.rank_fallback = False
         self.notes = []
         self.cooldown = {}
+        self.connection_failures = {}
 
     def close(self):
         pass
@@ -184,6 +185,7 @@ class Crypto:
                 self.cooldown[provider] = time.monotonic() + (int(retry) if retry.isdigit() else 60)
             response.raise_for_status()
             result = response.json()
+            self.connection_failures[provider] = 0
             if provider == "OKX":
                 if result.get("code") in ("50011", "50040"):
                     self.cooldown[provider] = time.monotonic() + 60
@@ -192,7 +194,11 @@ class Crypto:
                 return result["data"]
             return result
         except (requests.Timeout, requests.ConnectionError):
-            self.cooldown[provider] = time.monotonic() + 60
+            failures = self.connection_failures.get(provider, 0) + 1
+            self.connection_failures[provider] = failures
+            if failures >= 2:
+                self.cooldown[provider] = time.monotonic() + 60
+                self.connection_failures[provider] = 0
             raise RuntimeError(f"{provider} 行情连接超时或中断") from None
 
     @staticmethod

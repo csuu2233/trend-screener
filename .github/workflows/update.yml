@@ -155,7 +155,7 @@ jobs:
           path: site
   deploy:
     needs: publish
-    if: needs.publish.result == 'success'
+    if: always() && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

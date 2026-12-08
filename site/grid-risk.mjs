@@ -26,9 +26,9 @@ export function riskBudget(initialMargin, amount, pct) {
   return {budget, by: amountLimit === pctLimit ? '两个限额一致' : amountLimit < pctLimit ? '固定金额上限' : '初始保证金比例上限'}
 }
 
-export function priceStops({lower,upper,atr,tickSize,reference,trigger,direction,buffer=.75}) {
-  const bottom = roundToTick(lower - buffer * atr, tickSize, 'down')
-  const top = roundToTick(upper + buffer * atr, tickSize, 'up')
+export function priceStops({lower,upper,atr,tickSize,reference,trigger,direction,buffer=.75,theoretical=false}) {
+  const bottom = theoretical ? lower-buffer*atr : roundToTick(lower-buffer*atr,tickSize,'down')
+  const top = theoretical ? upper+buffer*atr : roundToTick(upper+buffer*atr,tickSize,'up')
   const valid = [bottom,top,reference].every(positive) && bottom < Math.min(reference, trigger ?? reference)
     && top > Math.max(reference, trigger ?? reference)
   return {bottom,top,valid, fields: {

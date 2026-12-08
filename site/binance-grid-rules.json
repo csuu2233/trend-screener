@@ -1,0 +1,48 @@
+{
+  "exchange": "Binance",
+  "product": "USDⓈ-M PERPETUAL",
+  "source": "https://fapi.binance.com/fapi/v1/exchangeInfo",
+  "feeSource": "https://www.binance.com/en/support/faq/detail/360033544231",
+  "symbols": {
+    "BTCUSDT": {
+      "quoteAsset": "USDT",
+      "tickSize": "0.10",
+      "stepSize": "0.001",
+      "minQty": 0.001,
+      "minNotional": 50,
+      "makerFee": 0.0002,
+      "takerFee": 0.0005,
+      "verifiedAt": "2026-12-08T08:26:27Z"
+    },
+    "ETHUSDT": {
+      "quoteAsset": "USDT",
+      "tickSize": "0.01",
+      "stepSize": "0.001",
+      "minQty": 0.001,
+      "minNotional": 20,
+      "makerFee": 0.0002,
+      "takerFee": 0.0005,
+      "verifiedAt": "2026-12-08T08:26:27Z"
+    },
+    "BTCUSDC": {
+      "quoteAsset": "USDC",
+      "tickSize": "0.1",
+      "stepSize": "0.001",
+      "minQty": 0.001,
+      "minNotional": 50,
+      "makerFee": 0.0002,
+      "takerFee": 0.0005,
+      "verifiedAt": "2026-12-08T08:26:27Z"
+    },
+    "ETHUSDC": {
+      "quoteAsset": "USDC",
+      "tickSize": "0.01",
+      "stepSize": "0.001",
+      "minQty": 0.001,
+      "minNotional": 20,
+      "makerFee": 0.0002,
+      "takerFee": 0.0005,
+      "verifiedAt": "2026-12-08T08:26:27Z"
+    }
+  }
+}

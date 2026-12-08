@@ -1,12 +1,19 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
 import {marketClient,refreshControl} from './grid-market.mjs?v=feeds-1'
-import {futuresClient,withFutures,instrumentRules} from './grid-futures.mjs?v=feeds-1'
-import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2'
-import {gridDecision} from './grid-decision.mjs?v=feeds-2'
+import {futuresClient,withFutures} from './grid-futures.mjs?v=2.1'
+import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2.1'
+import {gridDecision} from './grid-decision.mjs?v=2.1'
 import {quarter} from './grid-reversal.mjs?v=2'
-import {okxMarketClient} from './okx-market.mjs'
+import {okxMarketClient} from './okx-market.mjs?v=2.1'
+import {binanceRulesCatalog} from './grid-binance-rules.mjs'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
+const target=el('gridTarget')
+const manualMarks=new Map()
+const inputFor={BTCUSDT:el('gridMarkBTC'),ETHUSDT:el('gridMarkETH')}
+const targetSymbol=source=>source.slice(0,-4)+target.value
+const catalog=binanceRulesCatalog({storage:(()=>{try{return localStorage}catch{return undefined}})()})
+let catalogStarted=false
 const time=value=>value?new Date(value+8*3600000).toISOString().slice(0,19).replace('T',' '):'—'
 const fmt=x=>x.toLocaleString('zh-CN',{maximumFractionDigits:4})
 function oscillator(values) {
@@ -34,7 +41,7 @@ function card(symbol,row={},busy,opened,decision) {
   const next15=decision.quarterly?.end
   const candle=decision.quarterly
   const candleDir=candle?(candle.close>candle.open?'阳':candle.close<candle.open?'阴':'平'):'—'
-  return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · '+symbol+
+  return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · 目标 '+esc(decision.targetSymbol)+
     '</b><small>'+(busy?'正在更新':'北京时间 '+time(row.at))+'</small></header><h3>'+esc(decision.regime)+'</h3>'+
     '<p>1H ADX '+number(m?.history.at(-1))+' · '+esc(decision.over)+' · '+esc(decision.shock)+'</p>'+
     quoteSummary(row,busy,decision.marketSource)+
@@ -60,31 +67,35 @@ function quoteSummary(row,busy,source) {
   if(source==='OKX 永续') {
     const r=row.reference
     return '<p>'+esc(r.instId)+' · OKX 永续观察<br>最新 '+fmt(r.lastPrice)+' USDT · 标记 '+
-      fmt(r.markPrice)+' USDT<br><small>报价时间 '+time(r.at)+' · 币安参数待刷新</small></p>'
+      fmt(r.markPrice)+' USDT<br><small>报价时间 '+time(r.at)+'</small></p>'
   }
   if (!quote||source!=='Binance 永续') return '<p>合约报价不可用 · '+esc(row.quoteError||(row.futuresBarsError||row.referenceError||(row.error?'行情更新失败':row.quote?'报价过期或K线未齐':'等待合约行情')))+'</p>'
   return '<p>币安 USDⓈ-M 永续最新价 '+fmt(quote.lastPrice)+' USDT<br>标记价格 '+fmt(quote.markPrice)+
-    ' USDT · 最小价格步长 '+esc(quote.tickSize)+'<br><small>报价时间 '+time(quote.at)+'</small></p>'
+    ' USDT<br><small>报价时间 '+time(quote.at)+'</small></p>'
 }
 const spotClient=marketClient(fetch,Date.now,12000,{quarterly:true})
-const client=withFutures(spotClient,futuresClient(fetch,Date.now,true,true),c.symbols,async symbols=>{
-  const {symbols:contracts}=await spotClient.metadata(symbols)
-  return Object.fromEntries(contracts.filter(item=>item.status==='TRADING').map(item=>[item.symbol,instrumentRules(item)]))
-},okxMarketClient())
+const client=withFutures(spotClient,futuresClient(fetch,Date.now,true,true),c.symbols,null,okxMarketClient())
 const cards=el('gridCards')
-let displayRows={}, displayInfo={}
+let displayRows={}, displayInfo={busy:false,requested:0,next:0}
 let expiryTimer
+function decisionFor(symbol,row,info,now=Date.now()) {
+  const contract=targetSymbol(symbol)
+  return gridDecision({...row,baseSymbol:symbol},{now,unavailable:info.busy,targetSymbol:contract,
+    rulesEntry:catalog.get(contract,now,row.binanceRules?.[contract]),manualMark:manualMarks.get(contract)})
+}
 function paint(rows,info) {
   displayInfo=info
   displayRows=rows
   clearTimeout(expiryTimer)
   const now=Date.now()
-  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt,row.spotQuote?.expiresAt,row.reference?.expiresAt]).filter(t=>t>now))
+  for(const row of Object.values(rows))catalog.update(row.binanceRules)
+  const nextExpiry=Math.min(...Object.values(displayRows).flatMap(row=>[expires(row),row.quote?.expiresAt,row.spotQuote?.expiresAt,row.reference?.expiresAt, ...Object.values(row.targetQuotes??{}).map(q=>q.expiresAt)])
+    .concat([...manualMarks.values()].map(q=>q.expiresAt)).filter(t=>t>now))
   if(!panel.hidden && !document.hidden && Number.isFinite(nextExpiry))
     expiryTimer=setTimeout(()=>paint(rows,info),nextExpiry-now)
   const opened=new Set()
   cards.querySelectorAll('details[data-part][open]').forEach(d=>opened.add(d.closest('[data-symbol]').dataset.symbol+d.dataset.part))
-  const decisions=Object.fromEntries(c.symbols.map(s=>[s,gridDecision(rows[s]??{},{unavailable:info.busy})]))
+  const decisions=Object.fromEntries(c.symbols.map(s=>[s,decisionFor(s,rows[s]??{},info,now)]))
   cards.innerHTML=c.symbols.map(s=>'<div data-symbol="'+s+'">'+card(s,displayRows[s],info.busy,opened,decisions[s])+'</div>').join('')
   for (const root of cards.children) renderExecution(root,decisions[root.dataset.symbol])
   refresh.disabled=info.busy||Date.now()<client.retryAt
@@ -93,7 +104,7 @@ function paint(rows,info) {
 function updateExecution(root) {
   const symbol=root.dataset.symbol
   const row=displayRows[symbol]||{}
-  return renderExecution(root,gridDecision(row,{unavailable:displayInfo.busy}))
+  return renderExecution(root,decisionFor(symbol,row,displayInfo))
 }
 cards.addEventListener('click',event=>{
   const button=event.target.closest('[data-copy]')
@@ -107,8 +118,22 @@ function activate(on){
   document.body.classList.toggle('grid-mode',on)
   panel.hidden=!on
   tab.setAttribute('aria-pressed',String(on))
+  if(on&&!catalogStarted) {
+    catalogStarted=true
+    catalog.load().then(()=>paint(displayRows,displayInfo))
+  }
   control.activate(on)
 }
+target.addEventListener('change',()=>{
+  for(const [symbol,input] of Object.entries(inputFor))input.value=manualMarks.get(targetSymbol(symbol))?.price??''
+  paint(displayRows,displayInfo)
+})
+for(const [symbol,input] of Object.entries(inputFor))input.addEventListener('input',()=>{
+  const contract=targetSymbol(symbol), price=input.valueAsNumber
+  if(Number.isFinite(price)&&price>0)manualMarks.set(contract,{symbol:contract,price,expiresAt:Date.now()+120000})
+  else manualMarks.delete(contract)
+  paint(displayRows,displayInfo)
+})
 tab.onclick=()=>activate(true)
 refresh.onclick=control.refresh
 document.querySelector('.category-tabs').addEventListener('click',event=>{

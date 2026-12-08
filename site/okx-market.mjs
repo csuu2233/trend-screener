@@ -46,6 +46,14 @@ export function okxMarketClient(fetcher=fetch,now=Date.now) {
   return {async barsFor(instId,frames){
     const serverTime=await time()
     return {serverTime,bars:await barsAt(instId,frames,serverTime,true),source:'OKX 现货'}
+  },async spotRows(symbols,{full=true}={}) {
+    const cutoff=await time()
+    return Object.fromEntries(await Promise.all(symbols.map(async symbol=>{
+      try {
+        const [spotHourly,spotFourHour,spotQuarterly]=await barsAt(okxPair(symbol),intervals,cutoff,full)
+        return [symbol,{spotHourly,spotFourHour,spotQuarterly,spotSource:'OKX 现货',at:cutoff}]
+      } catch(error){return [symbol,{error:error.message}]}
+    })))
   },async swapRows(symbols,{full=true}={}) {
     const [cutoff,marks,tickers]=await Promise.all([time(),request('public/mark-price',{instType:'SWAP'}),
       request('market/tickers',{instType:'SWAP'})])

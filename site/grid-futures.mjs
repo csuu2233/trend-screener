@@ -1,12 +1,13 @@
 import {positive} from './grid-risk.mjs'
 import {closed,hour} from './grid-market.mjs'
+import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 const base='https://fapi.binance.com'
 export const quoteMaxAge=2*60*1000
 const metadataTTL=24*60*60*1000
 
-export function validatedQuote(last,mark,tickSize,now) {
+export function validatedQuote(last,mark,tickSize,now,requireTick=true) {
   const lastPrice=Number(last?.price), markPrice=Number(mark?.markPrice)
-  if (![lastPrice,markPrice,Number(tickSize)].every(positive)) throw Error('合约报价或最小价格步长缺失')
+  if (![lastPrice,markPrice].every(positive)||(requireTick&&!positive(Number(tickSize)))) throw Error('合约报价或最小价格步长缺失')
   const times=[last.time,mark.time]
   if (!times.every(t=>Number.isSafeInteger(t)&&t<=now+10000&&now-t<quoteMaxAge))
     throw Error('合约报价过期或时间异常')
@@ -22,7 +23,7 @@ export function instrumentRules(contract) {
 }
 
 export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,includeQuarter=false) {
-  let info, infoExpires=0, retryAt=0
+  let info, rules, infoExpires=0, retryAt=0
   const candleCache=new Map()
   async function request(path) {
     let res
@@ -45,20 +46,31 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
   async function metadata() {
     if (info && now()<infoExpires) return info
     const result=await request('/fapi/v1/exchangeInfo')
-    info=result.symbols.filter(s=>s.contractType==='PERPETUAL'&&s.status==='TRADING'&&s.quoteAsset==='USDT')
+    info=result.symbols.filter(s=>s.contractType==='PERPETUAL'&&TARGET_SYMBOLS.includes(s.symbol)&&s.quoteAsset===s.symbol.slice(-4))
+    const verifiedAt=new Date(now()).toISOString()
+    rules=Object.fromEntries(info.map(s=>[s.symbol,{...instrumentRules(s),quoteAsset:s.quoteAsset,
+      verifiedAt,unavailable:s.status!=='TRADING'}]))
     infoExpires=now()+metadataTTL
     return info
   }
-  return {async load(symbols,{full=true}={}) {
+  return {rules:()=>now()<infoExpires?rules:null,async load(symbols,{full=true}={}) {
     if(now()<retryAt) throw Error('币安合约接口暂不可用，等待下次刷新')
     const marks=await request('/fapi/v1/premiumIndex')
-    const [lasts,contracts]=await Promise.all([request('/fapi/v2/ticker/price'),metadata()])
+    const [lasts,contracts]=await Promise.all([request('/fapi/v2/ticker/price'),metadata().catch(()=>[])])
+    const lastBySymbol=new Map(lasts.map(row=>[row.symbol,row]))
+    const marksBySymbol=new Map(marks.map(row=>[row.symbol,row]))
+    const quotes=Object.fromEntries(TARGET_SYMBOLS.flatMap(symbol=>{
+      if(contracts.find(item=>item.symbol===symbol&&item.status!=='TRADING'))return []
+      const tick=rules?.[symbol]?.tickSize
+      try{return [[symbol,validatedQuote(lastBySymbol.get(symbol),marksBySymbol.get(symbol),tick,now(),false)]]}
+      catch{return []}
+    }))
     return Object.fromEntries(await Promise.all(symbols.map(async symbol=>{
       try {
-        const last=lasts.find(x=>x.symbol===symbol), mark=marks.find(x=>x.symbol===symbol)
-        const exchangeRules=instrumentRules(contracts.find(x=>x.symbol===symbol))
-        const quote=validatedQuote(last,mark,exchangeRules.tickSize,now())
-        const result={quote,exchangeRules}
+        const last=lastBySymbol.get(symbol), mark=marksBySymbol.get(symbol)
+        const quote=quotes[symbol]
+        if(!quote)throw Error('币安永续报价过期或缺失')
+        const result={quote,targetQuotes:quotes,baseSymbol:symbol}
         if(includeBars) {
           const cutoff=Math.min(last.time,mark.time)
           const bars=async(interval,step)=>{
@@ -76,7 +88,7 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
           catch(error){result.futuresBarsError=error.message}
         }
         return [symbol,result]
-      } catch(error){return [symbol,{quoteError:error.message}]}
+      } catch(error){return [symbol,{targetQuotes:quotes,quoteError:error.message}]}
     })))
   }}
 }
@@ -95,6 +107,11 @@ export function withFutures(spot,futures,symbols,spotRules,reference) {
       try {await spot.load((symbol,row)=>{spotRows[symbol]=row},{...options,symbols:spotSymbols})}
       catch(error){for(const symbol of spotSymbols)spotRows[symbol]={error:error.message}}
     }
+    const missingSpot=spotSymbols.filter(s=>!spotRows[s]?.spotQuarterly)
+    if(missingSpot.length&&reference?.spotRows) {
+      const fallback=await reference.spotRows(missingSpot,options).catch(()=>null)
+      for(const symbol of missingSpot)if(fallback?.[symbol]?.spotQuarterly)spotRows[symbol]=fallback[symbol]
+    }
     if(spotRules&&spotSymbols.some(s=>spotRows[s]?.data)&&(!cache||cache.expires<=Date.now())) {
       try {cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}} catch {cache=null}
     }
@@ -102,7 +119,7 @@ export function withFutures(spot,futures,symbols,spotRules,reference) {
       const {error,...spotRow}=spotRows[symbol]??{}
       const quoteRow=quotes[symbol]??{}
       const alternative=references[symbol]
-      receive(symbol,{...spotRow,...quoteRow,reference:alternative?.quarterly?alternative:null,
+      receive(symbol,{...spotRow,...quoteRow,baseSymbol:symbol,binanceRules:futures.rules?.()??null,reference:alternative?.quarterly?alternative:null,
         referenceError:alternative?.error,spotRules:cache?.data[symbol],error,
         at:complete(quoteRow)?quoteRow.quote.at:alternative?.at??spotRow.at??quoteRow.quote?.at})
     }

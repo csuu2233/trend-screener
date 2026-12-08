@@ -6,7 +6,7 @@ export const freshQuote = (row, now=Date.now()) => row.quote?.expiresAt>now ? ro
 export function executionCard() {
   return '<details data-part="execution" open><summary>币安网格参数推荐</summary>'+
     '<div data-execution-result aria-live="polite"></div>'+
-    '<button type="button" class="execution-copy" data-copy hidden>复制参数</button>'+
+    '<button type="button" class="execution-copy" data-copy hidden>复制参考参数</button>'+
     '<textarea data-copy-fallback hidden readonly aria-label="可手动复制的参数"></textarea>'+
     '<small data-copy-status role="status"></small></details>'
 }
@@ -15,7 +15,8 @@ export function recommendationFields(plan) {
   if (!plan.marketSuitable) return null
   const {recommendation:r,executionSettings:settings} = plan
   const waiting=settings.trigger.mode==='WAIT_PRICE'
-  const price=value=>displayNumber(value)+' USDT'
+  const unit=r.currency??'USDT'
+  const price=value=>displayNumber(r.theoretical?+value.toFixed(4):value)+' '+unit
   const exits=settings.variants.PRICE.fields.map(([label,value])=>[
     ({止盈:'止盈价格',止损:'止损价格',上方终止价:'停止最高价格',下方终止价:'停止最低价格'})[label],price(value)
   ])
@@ -27,46 +28,55 @@ export function recommendationFields(plan) {
   return fields
 }
 
-export function renderExecution(root,decision) {
-  const {plan}=decision
+export function executionReference(decision) {
+  const {plan,executionStatus,currency}=decision
   const fields=plan&&recommendationFields(plan)
+  if(!fields)return null
+  const {recommendation:r,riskEstimate:risk}=plan
+  const money=value=>Number.isFinite(value)?displayNumber(Math.round(value*10000)/10000)+' '+currency:'待核验'
+  const priceBasis=decision.marketSource==='OKX 永续'?'基于OKX永续行情计算 · 币安网格参考参数':
+    plan.dataStatus==='SPOT_REFERENCE'?'基于现货行情计算 · 币安网格降级参考参数':'基于币安永续行情计算'
+  const source=priceBasis+'。支撑压力及区间按行情来源计算。'+
+    (currency==='USDC'?'USDT 行情按数值估算 USDC 参考价，请核对目标合约。':'')
+  const recheck=executionStatus==='REASSESS_REQUIRED'?'目标标记价复核未通过，须重新评估。':
+    executionStatus==='TARGET_UNAVAILABLE'?'目标合约不可用，以下仅为理论参数。':
+    !decision.targetPrice?'币安目标合约实时标记价待核验。':'强平价格、账户保证金及实收费率须在币安核验。'
+  const conclusion=decision.disposition+'。'+recheck
+  fields.unshift(['目标合约','Binance '+decision.targetSymbol],['行情来源',decision.marketSource],
+    ['币安交易规格',decision.rulesSource],['策略类型',decision.strategy])
+  fields.push(['每格订单数量',Number.isFinite(r.orderQty)?displayNumber(r.orderQty)+' 币':'待核验'],
+    ['估算保证金',money(decision.review?.investment??risk.investment)],['建议杠杆',r.leverage==null?'待核验':r.leverage+'×'],
+    ['估算最大压力损失',money(decision.review?.stressLoss??risk.stressLoss)],
+    ['估算最低投入金额',money(risk.minimumInvestment)],['风险预算',money(risk.budget)])
+  if(decision.targetPrice) {
+    fields.push(['目标标记价',money(decision.targetPrice)+' · '+decision.targetPriceSource],
+      ['目标价相对分析价',displayNumber(Math.round(decision.priceDiff*100000)/1000)+'%'])
+    if(decision.review)fields.push(['目标价区间位置',displayNumber(Math.round(decision.review.position*10000)/100)+'%'])
+  }
+  if(plan.executionSettings.trigger.mode!=='WAIT_PRICE')fields.push(['触发价格','不适用'])
+  const explanation='区间依据 '+r.source+'。'+(r.theoretical?'价格为理论值，精度及资金待核验。':'价格已按目标永续步长计算。')+
+    (plan.executionSettings.trigger.mode==='WAIT_PRICE'?'触发价格到位后重新确认趋势和风险。':'')
+  const notes=[source,conclusion,explanation,...risk.failures]
+  return {fields,notes,text:[decision.targetSymbol+' · 币安网格参考 · '+decision.disposition,
+    ...fields.map(([label,value])=>label+' '+value),...notes].join('\n')}
+}
+
+export function renderExecution(root,decision) {
+  const reference=executionReference(decision)
   const result=root.querySelector('[data-execution-result]')
-  const button=root.querySelector('[data-copy]')
-  button.hidden=!fields
+  root.querySelector('[data-copy]').hidden=!reference
   root.querySelector('[data-copy-fallback]').hidden=true
   root.querySelector('[data-copy-status]').textContent=''
-  if (!fields) {
-    result.innerHTML='<p><strong>暂无可展示的网格参数</strong></p><p>'+esc(decision.next)+'</p>'
+  if(!reference) {
+    result.innerHTML='<p><strong>暂无可展示的网格参数</strong></p>'
     return null
   }
-  const spot=plan.dataStatus==='SPOT_REFERENCE'
-  const waiting=plan.executionSettings.trigger.mode==='WAIT_PRICE'
-  const risk=plan.riskEstimate
-  const rejected=!risk.passed
-  const source=spot?('现货参考参数 · '+(decision.spotLive?'按现货最新价估算。':'按15m现货收盘价估算。')):'网格触发及委托价格止盈止损均以标记价格为准。'
-  const reason=waiting?'价格位置暂不合适。观察价到位后须重新确认15m结构、趋势和风险。':
-    rejected?'价格位于适宜区间，仍需重新校验资金风险。':'当前价格位置、趋势和估算风险通过校验。'
-  const rationale='区间来自'+plan.recommendation.source+'，网格间距已校验波动率和成本。'+reason
-  const review='强平价格及最低投入额请在币安复核。'
-  const money=value=>displayNumber(Math.round(value*10000)/10000)+' USDT'
-  fields.unshift(['策略类型',decision.strategy])
-  fields.push(['估算保证金',money(risk.investment)],['建议杠杆',plan.recommendation.leverage+'×'],
-    ['估算最大压力损失',money(risk.stressLoss)])
-  const riskDetails=[
-    ['估算最低投入金额',money(risk.minimumInvestment)],
-    ['当前风险预算',money(risk.budget)],
-    ['当前实验本金',money(risk.capital)]
-  ]
-  const headline='行情适合网格，但当前资金风险条件未通过'
-  const summary=rejected?'<p><strong>'+headline+'</strong></p>'+
-    '<ul>'+risk.failures.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':''
-  result.innerHTML=summary+'<dl class="grid-recommendation">'+[...fields,...riskDetails].map(([label,value])=>
+  const [source,conclusion,...notes]=reference.notes
+  result.innerHTML='<p><strong>'+esc(source)+'</strong><br>'+esc(conclusion)+'</p>'+
+    '<dl class="grid-recommendation">'+reference.fields.map(([label,value])=>
     '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'+
-    '<p>'+esc(rationale)+'</p><small>'+esc(source+' '+review)+'</small>'
-  const title=rejected?'风险未通过 · 仅供参考':spot?'现货参考参数':waiting?'等待观察参数':'待币安复核参数'
-  return [root.dataset.symbol+' · '+title,
-    ...(rejected?[headline,...risk.failures]:[]),
-    ...[...fields,...riskDetails].map(([name,value])=>name+' '+value),rationale,source,review].join('\n')
+    notes.map(note=>'<small>'+esc(note)+'</small>').join('')
+  return reference.text
 }
 
 export async function copyExecution(root,value) {

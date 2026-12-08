@@ -1,4 +1,4 @@
-import {positive,roundToTick,riskBudget,priceStops,checkExposure} from './grid-risk.mjs'
+import {positive,roundToTick,riskBudget,priceStops,checkExposure} from './grid-risk.mjs?v=2.1'
 
 export const EXECUTION_CONFIG = Object.freeze({
   triggerPriceType:'MARK_PRICE',stopPriceType:'MARK_PRICE',stopMode:'AUTO',
@@ -12,12 +12,13 @@ export const modeNames = {PRICE:'委托价格',PNL:'PNL',ROI:'ROI'}
 export const typeName = type => type === 'LATEST_PRICE' ? '最新价' : '标记价格'
 const ratio = {BULL_RANGE:c.longEntryPosition,BEAR_RANGE:c.shortEntryPosition,SIDEWAYS:c.neutralEntryPosition}
 
-export function buildTrigger({state,markPrice,lower,upper,tickSize,launchStatus,dataValid,priceType=c.triggerPriceType}) {
+export function buildTrigger({state,markPrice,lower,upper,tickSize,launchStatus,dataValid,theoretical=false,priceType=c.triggerPriceType}) {
   const disabled = reason=>({mode:'WAIT',enabled:false,executable:false,price:null,priceType,reason})
   if (!dataValid) return disabled('行情数据无效')
   if (!directions[state] || ['WAIT_MARKET','REJECTED'].includes(launchStatus))
     return disabled('市场状态或风险校验未通过')
-  const price = roundToTick(lower + (upper-lower)*ratio[state],tickSize)
+  const raw = lower + (upper-lower)*ratio[state]
+  const price = theoretical ? raw : roundToTick(raw,tickSize)
   if (!positive(markPrice) || !(price>lower && price<upper)) return disabled('触发价格或区间精度无效')
   if (launchStatus==='READY_FOR_REVIEW')
     return {mode:'IMMEDIATE',enabled:false,executable:true,price:null,priceType,reason:'趋势及价格位置满足启动条件'}

@@ -82,7 +82,7 @@ BTCUSDT 与 ETHUSDT 各显示一个行动。4H 和 1H 延用原趋势阈值，15
 
 - 市值前 100 使用 CoinGecko。榜单缓存一小时，接口失败时沿用最后一次成功榜单，页面标明榜单时间。GitHub Actions 缓存跨运行保留。可在 Actions Secrets 添加 `COINGECKO_DEMO_API_KEY` 提升独立配额，未设置时使用公开访问。
 - 加密选股优先 Binance USDT 现货，逐标的回退到 OKX USDT 现货。每只标的使用同一交易所的日线、小时线和所需的 15 分钟线。页面标明交易所。行情覆盖显著下降时保留上次成功快照并标明更新失败。
-- 网格使用 Binance USDT 永续生成对应平台参数。行情不可用时优先使用 OKX USDT 永续观察，其次是 Binance 现货参考。OKX 观察使用其自身标记价与收盘 K 线。
+- 网格以 Binance USDT 永续作为第一行情源，按 OKX USDT 永续、有效现货依次回退。参数目标为所选 Binance 永续合约，来源和可执行核验状态独立显示。
 - ETH 期权的 OKX 币本位合约、指数、Greeks 和报价保持同源。趋势 K 线可整组回退为 OKX 现货。OKX 合约数据不完整时，Deribit 可独立展示一张 7–14 天近价 ETH 币本位合约的参考盘口，归属、报价时间与时效单独核对。
 
 ### 趋势过滤网格 V2.1

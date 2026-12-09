@@ -35,7 +35,9 @@ function pivots(bars,index,field,sign) {
 
 export function reversalSignals(hourly,quarterly) {
   const h=indicators(hourly), q=indicators(quarterly)
-  let event, observation, completed, hourIndex=-1, priorHour=-1
+  let event, observation, completed, latestShock=null, hourIndex=-1, priorHour=-1
+  const finish=(active,endedAt,code)=>({...active,endedAt,invalidatedAt:code==='TARGET'||code==='TIME'||
+    code==='OBSERVATION_EXPIRED'?null:endedAt,endReason:code,confirmedAt:active.confirmed?.at??null})
   for(let i=Math.max(4,q.length-2*c.window-50);i<q.length;i++) {
     const bar=q[i], prev=q[i-1]
     const previousHour=hourIndex
@@ -52,24 +54,36 @@ export function reversalSignals(hourly,quarterly) {
     const wasOversold=prior&&(prior.rsi!=null&&prior.rsi<=c.lowRSI||prior.lower!=null&&prior.low<=prior.lower)
     const wasOverbought=prior&&(prior.rsi!=null&&prior.rsi>=c.highRSI||prior.upper!=null&&prior.high>=prior.upper)
     const shock=Math.abs(normalized)>=c.shockATR
+    latestShock=shock?{normalized,side:-Math.sign(normalized),
+      count:latestShock?.side===-Math.sign(normalized)?latestShock.count+1:1}:null
     const auxiliary=hourIndex!==previousHour&&oversold!==overbought?
       (oversold&&!wasOversold?1:overbought&&!wasOverbought?-1:0):0
     const side=shock?-Math.sign(normalized):auxiliary
-    if(event&&i-event.i>=c.window&&!event.confirmed)event=null
+    if(event&&i-event.i>=c.window&&!event.confirmed) {
+      completed=finish(event,bar.end,'OBSERVATION_EXPIRED')
+      event=null
+    }
     if(side&&(shock||!event)) {
-      if(event?.confirmed)completed={...event,exit:'再次出现异常波动，复核退出'}
+      const sameObservation=event?.side===side&&!event.confirmed
+      if(event&&!sameObservation)completed=finish(event,bar.end,'NEW_SHOCK')
       const start=i-3
       const field=side===1?'low':'high'
       let extremeIndex=i
       for(let k=Math.max(0,start);k<i;k++)if(side*q[k][field]<side*q[extremeIndex][field])extremeIndex=k
-      event={side,i,at:bar.end,shock,normalized,extremeIndex,extreme:q[extremeIndex][field],confirmed:null}
+      if(sameObservation&&side*event.extreme<=side*q[extremeIndex][field])extremeIndex=event.extremeIndex
+      const startedAt=sameObservation?event.startedAt:bar.end
+      event={id:side+':'+startedAt,side,i,startedAt,at:bar.end,shock,normalized,extremeIndex,
+        extreme:q[extremeIndex][field],confirmed:null}
     }
     if(!event)continue
     const s=event.side, field=s===1?'low':'high', boundary=s===1?'high':'low'
     if(s*bar[field]<s*event.extreme) {
-      if(event.confirmed)completed={...event,exit:'15m阶段极值失守，复核退出'}
+      if(event.confirmed) {
+        completed=finish(event,bar.end,'EXTREME_INVALIDATED')
+        // A new observation after invalidation must have its own event identity.
+        event={...event,id:s+':'+bar.end,startedAt:bar.end,i}
+      }
       event={...event,extreme:bar[field],extremeIndex:i,confirmed:null}
-      if(i-event.i>=c.window){event=null;continue}
     }
     const level=pivots(q,i,boundary,s).filter(p=>p.i>event.extremeIndex).at(-1)?.value
     const higher=pivots(q,i,field,-s).some(p=>p.i>event.extremeIndex&&s*(p.value-event.extreme)>0)
@@ -84,21 +98,21 @@ export function reversalSignals(hourly,quarterly) {
     const easing=s*bar.move>0&&s*prev.move<0&&s*prev.move>s*q[i-2].move
     const held=i-event.extremeIndex>=c.minHoldBars&&Number.isFinite(level)
     const broken=held&&s*(bar.close-level)>0
+    const target=event.confirmed?.target??[...pivots(h,hourIndex+1,boundary,s).slice(-12).map(p=>p.value),currentHour.mid]
+      .filter(x=>Number.isFinite(x)&&s*(x-bar.close)>0).sort((a,b)=>s*(a-b))[0]
     if(!event.confirmed&&broken&&s*(prev.close-level)<=0&&(bandPass||rsiPass||higher||easing))
-      event.confirmed={at:bar.end,level,atr:bar.atr,bandPass,rsiPass,higher,easing,
-        target:[...pivots(h,hourIndex+1,boundary,s).slice(-12).map(p=>p.value),currentHour.mid]
-          .filter(x=>Number.isFinite(x)&&s*(x-bar.close)>0).sort((a,b)=>s*(a-b))[0]}
+      event.confirmed={at:bar.end,level,atr:bar.atr,bandPass,rsiPass,higher,easing,target}
     if(event.confirmed&&(bar.end-event.confirmed.at>=c.expiryMs||s*(bar.close-event.confirmed.level)<0||
         s*(bar[boundary]-event.confirmed.target)>=0)) {
-      completed={...event,exit:bar.end-event.confirmed.at>=c.expiryMs?'逆势观察已达到12小时，复核退出':
-        s*(bar[boundary]-event.confirmed.target)>=0?'已到达逆势目标，复核退出':'15m收盘重新失守突破位，复核退出'}
+      completed=finish(event,bar.end,bar.end-event.confirmed.at>=c.expiryMs?'TIME':
+        s*(bar[boundary]-event.confirmed.target)>=0?'TARGET':'BREAKOUT_INVALIDATED')
       event=null
       continue
     }
-    observation={held,broken,level,bandPass,rsiPass,higher,easing}
+    observation={held,broken,level,bandPass,rsiPass,higher,easing,target}
   }
   const last=h.at(-1), latest=q.at(-1)
-  return {event,observation:event?observation:null,completed,hourly:last,quarterly:latest,
+  return {event,observation:event?observation:null,completed,latestShock,hourly:last,quarterly:latest,
     quarterLevels:structureLevels(q)}
 }
 

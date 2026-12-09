@@ -1,8 +1,8 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
 import {marketClient,refreshControl} from './grid-market.mjs?v=feeds-1'
 import {futuresClient,withFutures} from './grid-futures.mjs?v=2.1'
-import {executionCard,renderExecution,freshQuote,copyExecution} from './grid-execution-view.mjs?v=2.1'
-import {gridDecision} from './grid-decision.mjs?v=2.1'
+import {executionCard,renderExecution,freshQuote,copyExecution,recommendationFields} from './grid-execution-view.mjs?v=2.2'
+import {gridDecision} from './grid-decision.mjs?v=2.2'
 import {quarter} from './grid-reversal.mjs?v=2'
 import {okxMarketClient} from './okx-market.mjs?v=2.1'
 import {binanceRulesCatalog} from './grid-binance-rules.mjs'
@@ -35,6 +35,37 @@ function checks(decision,opened,symbol) {
       '</strong><br>'+esc(item.actualValue)+' · '+esc(item.requiredValue)+'<br><small>'+
       esc(item.reason)+'。'+esc(item.impact)+'</small></li>').join('')+'</ul></details>').join('')
 }
+const directionName={LONG:'做多',SHORT:'做空',NEUTRAL:'中性'}
+function strategyComparison(decision,opened,symbol) {
+  const {trendPlan,reversalPlan,finalDecision,signal}=decision
+  const number=x=>Number.isFinite(x)?fmt(x):'—'
+  const status=(ok,label,value,threshold,impact)=>'<li><strong><span data-check="'+
+    (ok==null?'UNKNOWN':ok?'PASS':'FAIL')+'">'+(ok==null?'?':ok?'✓':'✕')+'</span> '+esc(label)+'</strong><br>'+
+    esc(value)+' · '+esc(threshold)+'<br><small>'+esc(impact)+'</small></li>'
+  return '<div class="grid-strategies">'+[['trend','顺势',trendPlan],['reversal','逆势',reversalPlan]].map(([key,label,p])=>{
+    const main=finalDecision.main===key
+    const risk=p.reference?.riskEstimate
+    let body=key==='trend'?status(!!p.direction,'趋势环境',decision.regime,'4H方向及1H强度符合规则','不满足则继续观察')+
+      status(p.reference?p.entryReady:null,'入场位置',number(decision.position*100)+'%',decision.rangeHint??'有效网格区间','价格到位后重新复核'):
+      status(signal?true:null,'预警',decision.over+' · '+decision.shock,'1H超买超卖或异常波动','等待有效15m结构')+
+      (signal?'<li>阶段极值 '+number(signal.extreme)+' · 突破位 '+number(signal.confirmed?.level??decision.observation?.level)+
+        ' · 潜在目标 '+number(signal.confirmed?.target??decision.observation?.target)+'</li>':'')+
+      status(signal?!!(signal.confirmed||decision.observation?.held):null,'止跌或受阻',key==='reversal'&&signal?.side===1?'做多观察':'等待同向结构',
+        '三根15m完整K线及有效摆动','未成立则继续等待')+
+      status(signal?!!signal.confirmed:null,'15m结构确认',signal?.confirmed?'已确认':'尚未确认','突破及至少一项辅助条件','未确认则继续观察')+
+      status(p.space==null?null:p.spaceOK,'止盈空间','价格盈亏比 '+number(p.space),'≥ '+decision.minReversalPayoff,'空间不足时暂停逆势入场')
+    body+=status(p.riskPassed,'资金风险',risk?number(p.review?.stressLoss??risk.stressLoss)+' / '+number(risk.budget)+' '+decision.currency:'待核验',
+      '压力损失及保证金均在预算内',risk?.failures.join('；')||'超预算则暂停启动')
+    const alternateFields=!main&&p.reference&&p.spaceOK!==false?recommendationFields(p.reference):null
+    const alternate=alternateFields?
+      '<details data-part="alt'+key+'" '+(opened.has(symbol+'alt'+key)?'open':'')+'><summary>备选参数</summary>'+
+      '<dl class="grid-recommendation">'+alternateFields.map(([name,value])=>
+        '<div><dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+
+      '</dl><small>仅用于比较，切换策略前重新核验。</small></details>':''
+    return '<section><h5>'+label+' · '+(main?'主策略':'备选策略')+'</h5><p>'+esc(directionName[p.direction]??'方向待确认')+
+      '</p><small>'+esc(p.reason)+'</small><ul class="grid-checks">'+body+'</ul>'+alternate+'</section>'
+  }).join('')+'</div>'
+}
 function card(symbol,row={},busy,opened,decision) {
   const d=decision.base, m=d?.metrics
   const number=x=>Number.isFinite(x)?fmt(x):'—'
@@ -49,7 +80,10 @@ function card(symbol,row={},busy,opened,decision) {
       ' · 方案区间位置 '+number(decision.plan.recommendation.position*100)+'%':'')+'</p>'+
     (decision.rangeHint?'<p>顺势观察区间 '+esc(decision.rangeHint)+' · '+number(decision.position*100)+'%'+
       (decision.chasing?' · '+decision.chasing:'')+'</p>':'')+
-    '<h4>当前行动</h4><strong>'+esc(decision.action)+'</strong><p>'+esc(decision.disposition)+'</p>'+
+    '<h4>综合决策</h4><strong>'+esc(decision.action)+'</strong><p>'+
+    esc('市场风险 '+decision.marketRisk.level+' · '+(decision.finalDecision.main?decision.strategy:'等待策略确认')+' · '+decision.disposition)+'</p>'+
+    '<small>'+esc(decision.finalDecision.reason)+'</small>'+strategyComparison(decision,opened,symbol)+
+    (decision.ended?'<small>上一轮逆势信号已结束。</small>':'')+
     '<h4>条件核对</h4>'+checks(decision,opened,symbol)+executionCard()+
     '<h4>下一步操作</h4><p>'+esc(decision.next)+'</p>'+
     (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary>'+
@@ -97,7 +131,7 @@ function paint(rows,info) {
   cards.querySelectorAll('details[data-part][open]').forEach(d=>opened.add(d.closest('[data-symbol]').dataset.symbol+d.dataset.part))
   const decisions=Object.fromEntries(c.symbols.map(s=>[s,decisionFor(s,rows[s]??{},info,now)]))
   cards.innerHTML=c.symbols.map(s=>'<div data-symbol="'+s+'">'+card(s,displayRows[s],info.busy,opened,decisions[s])+'</div>').join('')
-  for (const root of cards.children) renderExecution(root,decisions[root.dataset.symbol])
+  for (const root of cards.children) renderExecution(root,decisions[root.dataset.symbol],opened.has(root.dataset.symbol+'risk'))
   refresh.disabled=info.busy||Date.now()<client.retryAt
   el('gridStatus').textContent=(info.busy?'正在请求 · ':'')+'最近请求 '+time(info.requested)+' · 下次自动刷新 '+time(info.next)
 }

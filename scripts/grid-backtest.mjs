@@ -1,5 +1,9 @@
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {analyze} from '../site/grid-engine.mjs'
 import {gridDecision} from '../site/grid-decision.mjs'
 import {roundToTick} from '../site/grid-risk.mjs'
 import {quarter} from '../site/grid-reversal.mjs'
@@ -9,9 +13,28 @@ if(!directory)throw Error('用法：node scripts/grid-backtest.mjs <币安月度
 const start=Date.parse('2026-10-01T00:00:00Z'), split=Date.parse('2026-10-16T00:00:00Z')
 const end=Date.parse('2026-11-01T00:00:00Z')
 const months=['2026-08','2026-09','2026-10']
+async function releasedModule(ref,module) {
+  const directory=mkdtempSync(join(tmpdir(),'grid-backtest-'))
+  process.on('exit',()=>rmSync(directory,{recursive:true,force:true}))
+  const files=execFileSync('git',['ls-tree','-r','--name-only',ref,'site'],{encoding:'utf8'})
+    .split('\n').filter(name=>/^site\/grid-.*\.mjs$/.test(name))
+  const archive=execFileSync('git',['archive',ref,...files])
+  execFileSync('tar',['-xf','-','-C',directory],{input:archive})
+  return import(pathToFileURL(join(directory,module)))
+}
+const v211=await releasedModule('11c92a4','site/grid-decision.mjs')
+const v1=await releasedModule('ce073b3','site/grid-auto-plan.mjs')
+function decide(version,row,now) {
+  if(version==='V2.2')return gridDecision(row,{now})
+  if(version==='V2.1')return v211.gridDecision(row,{now})
+  const market=analyze(row.futuresBars1h,row.futuresBars4h)
+  return {plan:v1.generateAutoPlan({...row,state:market.state}),regime:market.state,strategy:'顺势',
+    disposition:'立即',price:row.quote.markPrice}
+}
+const entered=decision=>decision.plan?.launchStatus==='READY_FOR_REVIEW'&&decision.disposition.startsWith('立即')
 // 研究用规格快照假设；历史订单簿、费率档位和保证金规则不可由K线还原。
 const rules={
-  BTCUSDT:{tickSize:'0.1',stepSize:'0.001',minQty:.001,minNotional:100},
+  BTCUSDT:{tickSize:'0.1',stepSize:'0.001',minQty:.001,minNotional:50},
   ETHUSDT:{tickSize:'0.01',stepSize:'0.001',minQty:.001,minNotional:20}
 }
 
@@ -42,7 +65,7 @@ function openGrid(decision,bar,tick) {
   const cells=levels.slice(1).map((hi,i)=>({lo:levels[i],hi,entry:null,
     side:r.direction==='LONG'?1:r.direction==='SHORT'?-1:hi<=decision.price?1:levels[i]>=decision.price?-1:0}))
   return {r,cells,side:decision.strategy,time:bar.end,regime:decision.regime,
-    signal:decision.signal?.confirmed?.at,cash:0,fees:0,slippage:0,low:0,peak:0,drawdown:0}
+    signal:decision.strategy==='逆势'?decision.signal?.confirmed?.at:null,cash:0,fees:0,slippage:0,low:0,peak:0,drawdown:0}
 }
 const mark=(grid,price)=>grid.cash+grid.cells.reduce((sum,cell)=>
   sum+(cell.entry!==null?(price-cell.entry)*cell.side*grid.r.orderQty:0),0)
@@ -91,7 +114,7 @@ function settle(grid,price,reason) {
   observe(grid,price)
   return {...grid,reason}
 }
-function metrics(trades) {
+function metrics(trades,periodHours,warningMisses) {
   const sum=(items,k)=>items.reduce((a,b)=>a+b[k],0)
   const wins=trades.filter(t=>t.cash>0), losses=trades.filter(t=>t.cash<0)
   const environments=Object.fromEntries([...new Set(trades.map(t=>t.regime))].map(r=>
@@ -102,26 +125,32 @@ function metrics(trades) {
     peak=Math.max(peak,balance+t.peak)
     balance+=t.cash
   }
-  return {starts:trades.length,reversal:trades.filter(t=>t.side==='逆势').length,net:balance,maxDrawdown,
+  return {starts:trades.length,warningMisses,
+    avgHours:trades.length?sum(trades,'hours')/trades.length:null,
+    capitalUse:trades.reduce((total,t)=>total+t.hours*t.r.investment,0)/(300*periodHours),reversal:trades.filter(t=>t.side==='逆势').length,net:balance,maxDrawdown,
     stopRate:trades.length?trades.filter(t=>t.reason==='STOP').length/trades.length:null,
     payoff:wins.length&&losses.length?(sum(wins,'cash')/wins.length)/(-sum(losses,'cash')/losses.length):null,
     fees:sum(trades,'fees'),slippage:sum(trades,'slippage'),maxLoss:Math.min(0,...trades.map(t=>t.cash)),environments}
 }
 function simulate(symbol,variant,periodStart,periodEnd,source) {
   const {bars,marks,h,f}=source, trades=[]
-  let running, hEnd=0, fEnd=0
+  let running, hEnd=0, fEnd=0, warningMisses=0
   for(const m of marks) {
     if(m.end<periodStart||m.end>=periodEnd)continue
     const i=(m.start-bars[0].start)/quarter, bar=bars[i]
     if(!bar||bar.end!==m.end)throw Error('标记与成交K线未对齐')
     while(h[hEnd]?.end<=bar.end)hEnd++
     while(f[fEnd]?.end<=bar.end)fEnd++
-    const decision=gridDecision({futuresBars1h:h.slice(hEnd-300,hEnd),futuresBars4h:f.slice(fEnd-300,fEnd),
+    const row={baseSymbol:symbol,futuresBars1h:h.slice(hEnd-300,hEnd),futuresBars4h:f.slice(fEnd-300,fEnd),
       futuresBars15m:bars.slice(i-299,i+1),quote:{markPrice:m.close,lastPrice:bar.close,expiresAt:m.end+120000},
-      exchangeRules:rules[symbol]},{now:m.end+1,variant})
+      exchangeRules:rules[symbol]}
+    const decision=decide(variant,row,m.end+1)
     if(!running) {
-      if(decision.plan?.launchStatus==='READY_FOR_REVIEW'&&decision.disposition.startsWith('立即'))
-        running=openGrid(decision,bar,rules[symbol].tickSize)
+      if(variant==='V2.1'&&decision.signal&&!decision.signal.confirmed&&!entered(decision)) {
+        const next=gridDecision(row,{now:m.end+1})
+        if(next.finalDecision.priority==='P1'&&entered(next))warningMisses++
+      }
+      if(entered(decision)&&m.end+quarter<periodEnd)running=openGrid(decision,bar,rules[symbol].tickSize)
       continue
     }
     const {r}=running
@@ -139,15 +168,15 @@ function simulate(symbol,variant,periodStart,periodEnd,source) {
       // 停止价触发顺序不明时，也评估沿不利方向直接触发的路径。
       const adverse=stop?settle(path({...beforeBar,cells:beforeBar.cells.map(cell=>({...cell}))},
         [bar.open,close]),close,'STOP'):null
-      trades.push(adverse&&adverse.cash<ended.cash?adverse:ended)
+      trades.push({...adverse&&adverse.cash<ended.cash?adverse:ended,hours:(m.end-running.time)/3600000})
       running=null
     }
   }
-  return metrics(trades)
+  return metrics(trades,(periodEnd-periodStart)/3600000,warningMisses)
 }
 for(const symbol of Object.keys(rules)) {
   const bars=read('klines',symbol,months), marks=read('markPriceKlines',symbol,['2026-10'])
   const source={bars,marks,h:aggregate(bars,4),f:aggregate(bars,16)}
-  for(const variant of ['A','B','C'])for(const [name,a,b] of [['in',start,split],['holdout',split,end]])
+  for(const variant of ['V1.1.1','V2.1','V2.2'])for(const [name,a,b] of [['in',start,split],['holdout',split,end]])
     console.log(JSON.stringify({symbol,variant,period:name,...simulate(symbol,variant,a,b,source)}))
 }

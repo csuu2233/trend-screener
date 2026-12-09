@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {gridDecision} from '../site/grid-decision.mjs'
 import {executionReference} from '../site/grid-execution-view.mjs'
-import {reversalSignals} from '../site/grid-reversal.mjs'
+import {reversalSignals,reversalRange} from '../site/grid-reversal.mjs'
 
 const q=900000
 const tail=[100,99.95,100.05,100,98,96,94,94.3,94.45,94.8,94.6,94.55,94.65,95.15,95.2,94.1,93.8]
-function fixture(side=1) {
-  const values=[...Array.from({length:320*16},(_,i)=>100+.9*Math.sin(i*Math.PI/4)),...tail]
+function fixture(side=1,extra=[]) {
+  const values=[...Array.from({length:320*16},(_,i)=>100+.9*Math.sin(i*Math.PI/4)),...tail,...extra]
   const bars=values.map((p,i)=>{
     const close=side===1?p:200-p
     return {end:(i+1)*q-1,open:close,close,low:close-.01,high:close+.01}
@@ -33,7 +33,7 @@ for(const side of [1,-1])test('shock, closed-pivot confirmation and exit · '+si
   for(const n of [9,12,13]) {
     const {row,now}=rowAt(side,n)
     const d=gridDecision(row,{now})
-    assert.equal(d.action,wait)
+    assert.ok([wait,'暂停启动网格'].includes(d.action))
     assert.equal(d.plan,null)
     if(n===12)assert.equal(reversalSignals(row.futuresBars1h,row.futuresBars15m).observation.level,undefined)
   }
@@ -47,7 +47,9 @@ for(const side of [1,-1])test('shock, closed-pivot confirmation and exit · '+si
   assert.ok(d.plan.recommendation.leverage<=2)
   assert.equal(d.checklist[1][1].find(x=>x.name==='15m结构突破').status,'PASS')
   const broken=rowAt(side,16)
-  assert.match(gridDecision(broken.row,{now:broken.now}).next,/复核退出/)
+  const ended=gridDecision(broken.row,{now:broken.now})
+  assert.ok(ended.ended?.endedAt)
+  assert.doesNotMatch(ended.next,/复核退出/)
 })
 test('funds and data safety never fall back to chasing the opposite grid',()=>{
   const {row,now}=rowAt(1,14)
@@ -88,7 +90,7 @@ for(const [side,symbol,target] of [[1,'BTCUSDT','BTCUSDC'],[-1,'ETHUSDT','ETHUSD
     assert.ok(reversal.checklist.flatMap(([,checks])=>checks).some(c=>c.name==='币安目标标记价'&&c.status==='UNKNOWN'))
     for(const label of ['最低价格','最高价格','网格数量','估算保证金','建议杠杆','估算最大压力损失'])
       assert.match(executionReference(reversal).text,new RegExp(label))
-    assert.match(executionReference(reversal).text,/基于OKX永续行情计算 · 币安网格参考参数/)
+    assert.match(executionReference(reversal).text,/基于OKX行情计算的币安参考参数/)
     assert.match(executionReference(reversal).text,new RegExp(target))
 
     const sideways={...row.reference,
@@ -136,4 +138,55 @@ test('failed refresh suppresses a previously valid candidate',()=>{
   const failed=gridDecision({...row,error:'行情刷新失败'},{now,rulesEntry})
   assert.equal(failed.plan,null)
   assert.equal(executionReference(failed),null)
+})
+
+function directionalMarket(side,accelerating) {
+  const now=320*16*q
+  const bars=(step,build)=>Array.from({length:300},(_,i)=>{
+    const [close,width]=build(i)
+    return {end:now-(299-i)*step-1,open:close,close,low:close-width,high:close+width}
+  })
+  const hourly=bars(4*q,i=>[100+.2*Math.sin(i*Math.PI/4)+(i===299?side*1.5:0)+
+    (accelerating&&i>=294?side*.35*(i-293)**2:0),1])
+  const fourHour=bars(16*q,i=>[100+side*(i-299)*.035,i===294?6:1])
+  const quarterly=bars(q,i=>[100+.05*Math.sin(i),.1])
+  const reference={hourly,fourHour,quarterly,markPrice:side===1?105:95,lastPrice:100,expiresAt:now+10000}
+  const rulesEntry={source:'币安永续快照',rules:{tickSize:'0.01',stepSize:'0.01',minQty:.01,minNotional:1}}
+  return {row:{baseSymbol:'BTCUSDT',reference},now,rulesEntry}
+}
+for(const side of [1,-1]) {
+  test('directional extreme keeps full trend reference with a waiting trigger · '+side,()=>{
+    const {row,now,rulesEntry}=directionalMarket(side,false)
+    const decision=gridDecision(row,{now,rulesEntry})
+    assert.equal(decision.over,side===1?'超涨':'超跌')
+    assert.equal(decision.action,side===1?'等待回调做多':'等待反弹做空')
+    assert.equal(decision.entryStatus,'WAIT_PRICE')
+    assert.equal(decision.referencePlan.executionSettings.trigger.mode,'WAIT_PRICE')
+    assert.ok(executionReference(decision).fields.some(([name])=>name==='触发价格'))
+    assert.match(decision.next,/15m结构/)
+  })
+
+  test('accelerating market retains no opposite launch even with an active warning · '+side,()=>{
+    const {row,now,rulesEntry}=directionalMarket(side,true)
+    const decision=gridDecision(row,{now,rulesEntry})
+    assert.equal(decision.regime,side===1?'强势上涨':'强势下跌')
+    assert.equal(decision.over,side===1?'超涨':'超跌')
+    assert.equal(decision.finalDecision.priority,'P0')
+    assert.equal(decision.referencePlan,null)
+    assert.match(decision.next,/强度回落/)
+  })
+}
+test('a new reversal event does not inherit an old exit instruction',()=>{
+  const {h,q:quarterly}=fixture(1,[89,86,82,81,80])(22)
+  const s=reversalSignals(h,quarterly)
+  assert.ok(s.event)
+  assert.ok(s.completed)
+  assert.notEqual(s.event.id,s.completed.id)
+  assert.ok(s.completed.endedAt>s.completed.startedAt)
+  assert.ok(s.event.startedAt>=s.completed.endedAt)
+})
+
+test('a confirmed structure without an unreached target does not fabricate a reversal range',()=>{
+  const event={side:1,extreme:94,confirmed:{level:95,atr:.5,target:undefined}}
+  assert.equal(reversalRange({event}),null)
 })

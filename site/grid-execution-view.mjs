@@ -29,12 +29,12 @@ export function recommendationFields(plan) {
 }
 
 export function executionReference(decision) {
-  const {plan,executionStatus,currency}=decision
+  const {referencePlan:plan,executionStatus,currency}=decision
   const fields=plan&&recommendationFields(plan)
   if(!fields)return null
   const {recommendation:r,riskEstimate:risk}=plan
   const money=value=>Number.isFinite(value)?displayNumber(Math.round(value*10000)/10000)+' '+currency:'待核验'
-  const priceBasis=decision.marketSource==='OKX 永续'?'基于OKX永续行情计算 · 币安网格参考参数':
+  const priceBasis=decision.marketSource==='OKX 永续'?'基于OKX行情计算的币安参考参数':
     plan.dataStatus==='SPOT_REFERENCE'?'基于现货行情计算 · 币安网格降级参考参数':'基于币安永续行情计算'
   const source=priceBasis+'。支撑压力及区间按行情来源计算。'+
     (currency==='USDC'?'USDT 行情按数值估算 USDC 参考价，请核对目标合约。':'')
@@ -57,25 +57,28 @@ export function executionReference(decision) {
   const explanation='区间依据 '+r.source+'。'+(r.theoretical?'价格为理论值，精度及资金待核验。':'价格已按目标永续步长计算。')+
     (plan.executionSettings.trigger.mode==='WAIT_PRICE'?'触发价格到位后重新确认趋势和风险。':'')
   const notes=[source,conclusion,explanation,...risk.failures]
-  return {fields,notes,text:[decision.targetSymbol+' · 币安网格参考 · '+decision.disposition,
+  const riskNames=new Set(['每格订单数量','估算保证金','建议杠杆','估算最大压力损失','估算最低投入金额','风险预算'])
+  const riskFields=fields.filter(([label])=>riskNames.has(label))
+  return {fields:fields.filter(([label])=>!riskNames.has(label)),riskFields,notes,text:[decision.targetSymbol+' · 币安网格参考 · '+decision.disposition,
     ...fields.map(([label,value])=>label+' '+value),...notes].join('\n')}
 }
 
-export function renderExecution(root,decision) {
+export function renderExecution(root,decision,riskOpen=root.querySelector('details[data-part="risk"]')?.open) {
   const reference=executionReference(decision)
   const result=root.querySelector('[data-execution-result]')
   root.querySelector('[data-copy]').hidden=!reference
   root.querySelector('[data-copy-fallback]').hidden=true
   root.querySelector('[data-copy-status]').textContent=''
   if(!reference) {
-    result.innerHTML='<p><strong>暂无可展示的网格参数</strong></p>'
+    result.innerHTML='<p><strong>参数待形成</strong></p><p>'+esc(decision.next)+'</p>'
     return null
   }
   const [source,conclusion,...notes]=reference.notes
-  result.innerHTML='<p><strong>'+esc(source)+'</strong><br>'+esc(conclusion)+'</p>'+
-    '<dl class="grid-recommendation">'+reference.fields.map(([label,value])=>
-    '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'+
-    notes.map(note=>'<small>'+esc(note)+'</small>').join('')
+  const details=fields=>'<dl class="grid-recommendation">'+fields.map(([label,value])=>
+    '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
+  result.innerHTML='<p><strong>'+esc(source)+'</strong><br>'+esc(conclusion)+'</p>'+details(reference.fields)+
+     '<details data-part="risk" '+(riskOpen?'open':'')+'><summary>资金风险明细</summary>'+details(reference.riskFields)+
+    notes.map(note=>'<small>'+esc(note)+'</small>').join('')+'</details>'
   return reference.text
 }
 

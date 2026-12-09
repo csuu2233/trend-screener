@@ -37,3 +37,8 @@
 .grid-source-controls { display:flex; flex-wrap:wrap; gap:10px 18px; margin:14px 0; }
 .grid-source-controls label { display:grid; gap:4px; min-width:0; font-size:14px; }
 .grid-source-controls :is(input,select) { max-width:100%; padding:7px 9px; color:inherit; background:#fff; border:1px solid #aab6a7; border-radius:6px; }
+.grid-strategies {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}
+.grid-strategies section {border:1px solid #dce6dc;border-radius:8px;padding:9px}
+.grid-strategies h5,.grid-strategies p {margin:0 0 5px}
+.grid-strategies .grid-checks {font-size:12px;margin:5px 0}
+@media(max-width:440px){.grid-strategies {grid-template-columns:1fr}}

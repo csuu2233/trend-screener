@@ -35,7 +35,7 @@ test('Binance failure uses OKX USDT perpetual K-lines and still requires strateg
   assert.equal(decision.marketSource,'OKX 永续')
   assert.equal(decision.price,101)
   assert.equal(decision.plan,null)
-  assert.match(decision.next,/没有同时满足/)
+  assert.match(decision.trendPlan.reason,/没有同时满足/)
   assert.equal(decision.executionStatus,'NOT_SUITABLE')
 })
 

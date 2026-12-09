@@ -13,14 +13,14 @@
   },
   "us": {
     "ok": true,
-    "generated_at": "2026-12-08T07:50:33+00:00",
+    "generated_at": "2026-12-09T06:58:52+00:00",
     "covered": 30,
     "universe": 30,
     "matches": {
-      "hourly": 1,
-      "daily": 0,
+      "hourly": 2,
+      "daily": 2,
       "weekly": 2,
-      "monthly": 0
+      "monthly": 1
     }
   },
   "crypto": {

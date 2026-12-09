@@ -1,10 +1,10 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
-import {marketClient,refreshControl} from './grid-market.mjs?v=feeds-1'
-import {futuresClient,withFutures} from './grid-futures.mjs?v=2.1'
-import {executionCard,renderExecution,freshQuote,copyExecution,recommendationFields} from './grid-execution-view.mjs?v=2.2'
-import {gridDecision} from './grid-decision.mjs?v=2.2'
+import {marketClient,refreshControl} from './grid-market.mjs?v=2.3'
+import {futuresClient,withFutures} from './grid-futures.mjs?v=2.3'
+import {executionCard,renderExecution,freshQuote,copyExecution,recommendationFields} from './grid-execution-view.mjs?v=2.3'
+import {gridDecision} from './grid-decision.mjs?v=2.3'
 import {quarter} from './grid-reversal.mjs?v=2'
-import {okxMarketClient} from './okx-market.mjs?v=2.1'
+import {okxMarketClient} from './okx-market.mjs?v=2.3'
 import {binanceRulesCatalog} from './grid-binance-rules.mjs'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
@@ -80,11 +80,15 @@ function card(symbol,row={},busy,opened,decision) {
       ' · 方案区间位置 '+number(decision.plan.recommendation.position*100)+'%':'')+'</p>'+
     (decision.rangeHint?'<p>顺势观察区间 '+esc(decision.rangeHint)+' · '+number(decision.position*100)+'%'+
       (decision.chasing?' · '+decision.chasing:'')+'</p>':'')+
-    '<h4>综合决策</h4><strong>'+esc(decision.action)+'</strong><p>'+
-    esc('市场风险 '+decision.marketRisk.level+' · '+(decision.finalDecision.main?decision.strategy:'等待策略确认')+' · '+decision.disposition)+'</p>'+
-    '<small>'+esc(decision.finalDecision.reason)+'</small>'+strategyComparison(decision,opened,symbol)+
-    (decision.ended?'<small>上一轮逆势信号已结束。</small>':'')+
-    '<h4>条件核对</h4>'+checks(decision,opened,symbol)+executionCard()+
+    '<p><strong>推荐方向 '+esc(directionName[decision.referencePlan?.recommendation.direction]??'待核验')+'</strong></p>'+
+    executionCard()+
+    '<h4>风险与启动建议</h4><strong data-risk="'+esc(decision.riskLevel)+'">'+esc(decision.riskRating)+
+    ' · '+esc(decision.startupAdvice)+'</strong><p>'+esc(decision.action)+' · '+esc(decision.disposition)+'</p>'+
+    '<small>'+esc(decision.finalDecision.reason)+'</small>'+
+    '<h4>条件核对</h4>'+checks(decision,opened,symbol)+
+    '<details data-part="comparison" '+(opened.has(symbol+'comparison')?'open':'')+'>'+
+    '<summary>顺势与逆势详细分析</summary>'+strategyComparison(decision,opened,symbol)+
+    (decision.ended?'<small>上一轮逆势信号已结束。</small>':'')+'</details>'+
     '<h4>下一步操作</h4><p>'+esc(decision.next)+'</p>'+
     (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary>'+
       '<p>4H ATR '+number(decision.fourHour?.atr)+' · 1H ATR '+number(decision.hourly?.atr)+' · 1H RSI '+

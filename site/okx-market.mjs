@@ -66,9 +66,11 @@ export function okxMarketClient(fetcher=fetch,now=Date.now) {
         const times=[Number(mark?.ts),Number(ticker?.ts)]
         if(!marketInfo||![markPrice,lastPrice].every(positive)||!times.every(fresh))
           throw Error('OKX 永续最新价或标记价缺失、过期')
-        const [hourly,fourHour,quarterly]=await barsAt(instId,intervals,cutoff,full)
-        return [symbol,{instId,hourly,fourHour,quarterly,markPrice,lastPrice,
-          expiresAt:Math.min(...times)+ttl,at:Math.min(...times)}]
+        const quote={instId,markPrice,lastPrice,expiresAt:Math.min(...times)+ttl,at:Math.min(...times)}
+        try {
+          const [hourly,fourHour,quarterly]=await barsAt(instId,intervals,cutoff,full)
+          return [symbol,{...quote,hourly,fourHour,quarterly}]
+        } catch(error){return [symbol,{...quote,error:error.message}]}
       } catch(error){return [symbol,{error:error.message}]}
     })))
   }}

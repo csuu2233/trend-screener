@@ -42,3 +42,7 @@
 .grid-strategies h5,.grid-strategies p {margin:0 0 5px}
 .grid-strategies .grid-checks {font-size:12px;margin:5px 0}
 @media(max-width:440px){.grid-strategies {grid-template-columns:1fr}}
+.grid-parameters {border-top:1px solid #dbe4d7;margin-top:12px}
+.grid-card [data-risk="LOW"] {color:#237047}
+.grid-card [data-risk="MEDIUM"] {color:#79541c}
+.grid-card [data-risk="HIGH"],.grid-card [data-risk="EXTREME"] {color:#a33635}

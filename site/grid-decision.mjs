@@ -1,9 +1,10 @@
 import {analyze,ema,GRID_CONFIG as config} from './grid-engine.mjs'
-import {generateAutoPlan,AUTO_PLAN_DEFAULTS as defaults} from './grid-auto-plan.mjs?v=2.1'
+import {generateAutoPlan,AUTO_PLAN_DEFAULTS as defaults} from './grid-auto-plan.mjs?v=2.3'
 import {quarter,indicators,reversalSignals,reversalRange,structureLevels,REVERSAL_CONFIG as r} from './grid-reversal.mjs?v=2.2'
 
 import {buildTrigger} from './grid-plan.mjs?v=2.1'
 import {GRID_SELECTION,selectGridStrategy,reversalPayoff} from './grid-strategy-selector.mjs'
+import {generateTheoreticalGrid} from './grid-theoretical-plan.mjs'
 import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 
 const trendActions={BULL_RANGE:'顺势做多网格',BEAR_RANGE:'顺势做空网格',SIDEWAYS:'中性网格'}
@@ -11,6 +12,8 @@ const notReady='行情或账户条件待核验'
 const pause='暂停启动网格'
 const fmt=value=>Number.isFinite(value)?String(+value.toFixed(4)):'—'
 const pct=value=>Number.isFinite(value)?fmt(value*100)+'%':'—'
+const riskLevels={LOW:'低风险',MEDIUM:'中风险',HIGH:'高风险',EXTREME:'极高风险'}
+const severeBudgetMultiple=2
 const zone={BULL_RANGE:[.15,.55],BEAR_RANGE:[.45,.85],SIDEWAYS:[.30,.70]}
 const positive=x=>Number.isFinite(x)&&x>0
 const validBars=(bars,step,now)=>Array.isArray(bars)&&bars.length>=config.minClosedCandles&&
@@ -33,40 +36,46 @@ function targetReview(candidate,state,price) {
   const high=Math.max(p.upper,price), low=Math.min(p.lower,price)
   const stressUnit=Math.max(p.direction!=='SHORT'?high-p.lowStress:0,p.direction!=='LONG'?p.highStress-low:0)+
     Math.max(p.highStress,price)*2*(p.takerFee+p.slippageRate)
-  const stressLoss=risk.passed==null?null:p.orderQty*p.count*stressUnit
-  const investment=risk.passed==null?null:Math.ceil(p.orderQty*p.count*high/p.leverage*100)/100
+  const quantity=p.orderQty??p.minimumOrderQty, leverage=p.leverage??p.sizingLeverage
+  const sized=positive(quantity)&&positive(leverage)&&risk.passed!=null
+  const stressLoss=sized?quantity*p.count*stressUnit:null
+  const investment=sized?Math.ceil(quantity*p.count*high/leverage*100)/100:null
   const budgetPass=stressLoss==null?null:stressLoss<=risk.budget&&investment<=risk.capital
   return {price,position,inside,trigger,boundaryReady,stressLoss,investment,budgetPass}
 }
 
-export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2',preferences={},targetSymbol,
+export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3',preferences={},targetSymbol,
   rulesEntry,manualMark}={}) {
   const baseSymbol=row.baseSymbol??'BTCUSDT'
   targetSymbol=TARGET_SYMBOLS.includes(targetSymbol)&&targetSymbol.slice(0,-4)===baseSymbol.slice(0,-4)?targetSymbol:baseSymbol
   const currency=targetSymbol.slice(-4), targetExchange='Binance'
   const asMoney=value=>Number.isFinite(value)?fmt(value)+' '+currency:'—'
   const hour=quarter*4
-  const triple=(h,f,q)=>validBars(h,hour,now)&&validBars(f,4*hour,now)&&validBars(q,quarter,now)
   const current=q=>q?.expiresAt>now&&positive(q.markPrice)
-  const binanceBars=triple(row.futuresBars1h,row.futuresBars4h,row.futuresBars15m)
-  const futures=current(row.quote)&&binanceBars
   const alt=row.reference
-  const okxBars=alt&&triple(alt.hourly,alt.fourHour,alt.quarterly)
-  const okxLive=okxBars&&current(alt)
-  const spotBars=triple(row.spotHourly,row.spotFourHour,row.spotQuarterly)
-  const useBinance=futures||!okxLive&&binanceBars&&!spotBars
-  const okx=!useBinance&&okxBars&&(okxLive||!spotBars)
-  const marketSource=useBinance?(futures?'Binance 永续':'Binance 永续收盘K线'):
-    okx?(okxLive?'OKX 永续':'OKX 永续收盘K线'):spotBars?(row.spotSource??'Binance 现货'):'来源待核验'
-  const h=useBinance?row.futuresBars1h:okx?alt.hourly:row.spotHourly
-  const f=useBinance?row.futuresBars4h:okx?alt.fourHour:row.spotFourHour
-  const q=useBinance?row.futuresBars15m:okx?alt.quarterly:row.spotQuarterly
-  const valid=!unavailable&&!row.error&&(futures||okxLive||spotBars)
-  const base=h?.length>=250&&f?.length>=250?analyze(h,f):null
-  const s=h?.length&&q?.length?reversalSignals(h,q):null
-  const spotLive=!useBinance&&!okx&&row.spotQuote?.expiresAt>now&&positive(row.spotQuote.price)
-  const price=futures?row.quote.markPrice:okx&&okxLive?alt.markPrice:spotLive?row.spotQuote.price:q?.at(-1)?.close
-  const lastPrice=futures?row.quote.lastPrice:okx&&okxLive?alt.lastPrice:price
+  const sources=[
+    {name:'Binance 永续',bars:[row.futuresBars1h,row.futuresBars4h,row.futuresBars15m],quote:row.quote,kind:'PERPETUAL'},
+    {name:'OKX 永续',bars:[alt?.hourly,alt?.fourHour,alt?.quarterly],quote:alt,kind:'PERPETUAL'},
+    {name:row.spotSource??'Binance 现货',bars:[row.spotHourly,row.spotFourHour,row.spotQuarterly],kind:'SPOT',
+      quote:{markPrice:row.spotQuote?.price,lastPrice:row.spotQuote?.price,expiresAt:row.spotQuote?.expiresAt}}
+  ].map(source=>{
+    const bars=source.bars.map((bar,i)=>validBars(bar,[hour,4*hour,quarter][i],now)?bar:null)
+    const live=current(source.quote)
+    const close=bars[2]??bars[0]??bars[1]
+    const pricePeriod=bars[2]?'15m':bars[0]?'1H':'4H'
+    return {...source,bars,live,pricePeriod,complete:bars.every(Boolean),price:live?source.quote.markPrice:close?.at(-1).close}
+  })
+  const source=sources.find(s=>s.complete&&(s.live||s.kind==='SPOT'))??
+    sources.find(s=>s.live)??sources.find(s=>positive(s.price))
+  const [h,f,q]=source?.bars??[]
+  const marketSource=source?source.name+(!source.live&&source.kind==='PERPETUAL'?'收盘K线':''):'来源待核验'
+  const price=source?.price, lastPrice=source?.live?source.quote.lastPrice:price
+  const valid=!unavailable&&!row.error&&positive(price)
+  const analyzable=valid&&source.complete
+  const futures=source?.name==='Binance 永续'&&source.live&&analyzable
+  const spotLive=source?.kind==='SPOT'&&source.live
+  const base=h&&f?analyze(h,f):null
+  const s=h&&q?reversalSignals(h,q):null
   const rules=rulesEntry?.rules??(!rulesEntry&&targetSymbol===baseSymbol?row.exchangeRules:null)
   const rulesSource=rulesEntry?.source??(rules?'币安永续 API':'币安永续规格待核验')
   const manual=manualMark?.symbol===targetSymbol&&manualMark.expiresAt>now&&positive(manualMark.price)
@@ -94,7 +103,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
         .every(v=>signal.side*v>0)
     })()
   const d=signal?.side===1?'BULL_RANGE':'BEAR_RANGE'
-  const inputs={targetRules:rules,currency,marketData:{kind:futures||okxLive?'PERPETUAL':'SPOT',
+  const inputs={targetRules:rules,currency,marketData:{kind:source?.kind??'SPOT',
     hourly:h,fourHour:f,markPrice:price,lastPrice:lastPrice??price},locationFilter:variant!=='A'}
   const levels4h=f?.length?structureLevels(f):null
   const confirmedRange=trend==='FLAT'&&state==='WAIT'&&base.metrics.history.at(-1)<config.adxRange&&
@@ -120,13 +129,14 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
   const strong=['STRONG_BULL','STRONG_BEAR'].includes(state)||base?.state==='STRONG_TREND'
   const marketRisk={level:!valid?'待核验':strong||sustained?'高':signal?'观察':'常规',
     reason:!valid?(row.error||row.quarterError||row.futuresBarsError||row.referenceError||
-      ((binanceBars||okxBars)?'永续报价已过期，当前收盘结构仅供观察。':'')||
-      '需要三个周期的连续收盘K线及有效行情。请刷新后复核。'):
+            '缺少可核验的当前价格或近期15m收盘价，请刷新三路行情。'):
+      !analyzable?'部分周期K线缺失，使用'+(source.live?'已核验报价':source.pricePeriod+'收盘价')+'生成理论方案。':
+      source.kind==='PERPETUAL'&&!source.live?'永续报价已过期，按有效15m收盘价生成参考。':
       rulesEntry?.unavailable?'币安目标合约当前不可用，暂停启动。':
       strong?'ADX持续上升且处于强趋势环境，等待强度回落并形成有效震荡。':
       sustained?'连续15m异常波动仍在持续，等待波动降温后刷新复核。':null}
   const toCheck=(raw,direction)=>{
-    const reference=raw?.marketSuitable?raw:null
+    const reference=raw?.recommendation?raw:null
     const rec=reference?.recommendation
     const review=valid&&rec&&targetPrice?targetReview(reference,direction,targetPrice):null
     const risk=reference?.riskEstimate
@@ -173,22 +183,45 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
     space, targetSpace,spaceOK,reason:reversalReason,direction:signal?(signal.side===1?'LONG':'SHORT'):null,
     invalidation:'阶段极值或15m突破位失守、到达止盈止损、4H方向转换或12小时到期后重算。'})
 
-  const finalDecision=selectGridStrategy({marketState:state,trendPlan,
+  const selection=selectGridStrategy({marketState:state,trendPlan,
     reversalPlan:{...reversalPlan,reference:activeExit||!marketSpaceOK||!matchingTrend||!edgeReady?null:reversalPlan.reference},
     reversalSignal:signal,marketRisk})
-  const useReversal=finalDecision.main==='reversal'
-  const chosen=useReversal?reversalPlan:trendPlan
-  const candidate=finalDecision.main?chosen.reference:null
+  const fallbackState=trend==='BULL'?'BULL_RANGE':trend==='BEAR'?'BEAR_RANGE':'SIDEWAYS'
+  const selected=selection.main==='reversal'?reversalPlan:selection.main==='trend'?trendPlan:null
+  const normal=analyzable&&selected?.reference
+  const relaxed=valid&&!normal&&analyzable?generateAutoPlan({...inputs,state:fallbackState,preferences,riskReference:true}):null
+  const theory=valid&&!normal&&!relaxed?.recommendation?
+    generateTheoreticalGrid({...inputs,state:fallbackState,quarterly:q,levels:levels4h,preferences}):null
+  const fallback=relaxed?.recommendation?relaxed:theory
+  const candidate=valid?(normal||fallback):null
+  const chosen=normal?selected:toCheck(fallback,fallbackState)
+  const fallbackUsed=!!candidate&&!normal
+  const useReversal=!!normal&&selection.main==='reversal'
+  const finalDecision=fallbackUsed?{...selection,main:'trend',reason:marketRisk.reason||
+    (trend==='FLAT'?'趋势方向待确认，保留中性参考。':'沿4H主方向保留参考，等待入场条件。')}:selection
+  const chosenState=useReversal?d:fallbackUsed?fallbackState:trendState
   const rec=candidate?.recommendation, risk=candidate?.riskEstimate
   const verifiedRules=!!rules
   const review=candidate?chosen.review:null
-  const recheckFailed=!!(review&&!directlyComparable&&(!review.inside||review.inside!==rec?.ready||
+  const recheckFailed=!!(review&&!directlyComparable&&(!review.inside||
     !review.boundaryReady||review.budgetPass===false||useReversal&&!spaceOK))
   const riskFailed=chosen.riskPassed===false
-  const ready=finalDecision.entryStatus==='READY'
+  const ready=!fallbackUsed&&selection.entryStatus==='READY'&&!riskFailed&&!recheckFailed&&!latestShock
+  const planTier=!candidate?null:theory?'THEORETICAL':ready&&directlyComparable&&verifiedRules?'STANDARD':'RISK_REFERENCE'
+  const extremeBudget=!!risk&&((review?.investment??risk.investment)>risk.capital*severeBudgetMultiple||
+    (review?.stressLoss??risk.stressLoss)>risk.budget*severeBudgetMultiple)
+  const riskLevel=!valid?null:strong||sustained||extremeBudget||rulesEntry?.unavailable?'EXTREME':
+    latestShock||riskFailed||recheckFailed||fallbackUsed||!analyzable||selection.entryStatus==='WAIT_PRICE'?'HIGH':
+      planTier==='STANDARD'?'LOW':'MEDIUM'
+  const riskRating=riskLevel?riskLevels[riskLevel]:'待核验'
   let action=pause, disposition='暂不启动', next=finalDecision.reason
   if(!valid) {
     action=notReady;disposition='行情待核验'
+  } else if(fallbackUsed) {
+    action=trend==='BULL'?'等待回调做多':trend==='BEAR'?'等待反弹做空':'等待区间及趋势确认'
+    disposition=theory?'理论降级方案 · 不建议立即启动':'风险参考方案 · 不建议立即启动'
+    next=finalDecision.reason+' '+candidate.reasons[0]+' 观察 '+asMoney(candidate.executionSettings.trigger.price)+
+      '，到价后核对4H方向、完整15m结构及资金风险。'
   } else if(ready) {
     action=useReversal?(signal.side===1?'逆势反弹做多网格':'逆势回落做空网格'):trendActions[trendState]
     disposition=directlyComparable?'立即启动候选 · 待账户复核':'币安网格参考参数'
@@ -205,18 +238,20 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
     next+=' 顺势参考区间 '+rangeHint+'，异常解除后重算。'
   if(valid&&riskFailed){
     if(finalDecision.priority==='P0'&&!marketRisk.reason){action=notReady;disposition='资金风险未通过 · 仅供参考'}
-    const failures=[trendPlan,reversalPlan].filter(plan=>plan.riskPassed===false).map(plan=>
-      (plan===trendPlan?'顺势':'逆势')+'：'+(plan.reference?.riskEstimate.failures.join('；')||'按目标价估算后超预算'))
+    const failures=(fallbackUsed?[chosen]:[trendPlan,reversalPlan]).filter(plan=>plan.riskPassed===false).map(plan=>
+      (plan===reversalPlan?'逆势':'顺势')+'：'+(plan.reference?.riskEstimate.failures.join('；')||'按目标价估算后超预算'))
     next+=' '+failures.join('。')+'。'
   }
   if(recheckFailed){
     if(!marketRisk.reason&&!riskFailed)disposition='币安价格复核未通过'
     next+=' 目标标记价影响入场、止盈止损或预算，需重新评估。'
   }
-  if(valid&&candidate)next+=' '+chosen.invalidation
+  if(valid&&candidate)next+=' '+(chosen.invalidation??'区间被突破或源行情变化时刷新重算。')
   if(valid&&useReversal&&activeReversal)
     next+=' 逆势观察截止 '+new Date(signal.confirmed.at+r.expiryMs+8*3600000).toISOString().slice(0,16).replace('T',' ')+'（北京时间）。'
   if(valid)next+=' 请人工确认该标的已有网格，避免重复投入或反向敞口。'
+  if(valid&&latestShock&&!sustained&&!ready)next+=' 当前出现'+(latestShock.side===1?'快速下跌':'快速上涨')+'，等待下一根完整15m K线确认。'
+  if(valid&&riskLevel==='EXTREME'&&extremeBudget)next+=' 估算投入或压力损失超过预算的两倍。'
   const ended=fourHourReversed&&signal?{...signal,endedAt:f.at(-1).end,invalidatedAt:f.at(-1).end,confirmedAt:signal.confirmed.at,endReason:'TREND_CHANGED'}:s?.completed
   const regime=({BULL_RANGE:'震荡偏多',BEAR_RANGE:'震荡偏空',SIDEWAYS:'横盘震荡',STRONG_BULL:'强势上涨',
     STRONG_BEAR:'强势下跌',WAIT:'等待确认'})[state]??'待核验'
@@ -247,21 +282,23 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
       opt('结构或动能辅助确认',signal?(signal.confirmed?signal.confirmed.higher||signal.confirmed.easing:obs?.higher||obs?.easing):null,
         '更高低点/更低高点，或动能减弱'),
       check('策略启动候选',safeCheck(valid?true:null,valid&&ready),disposition,
-        '结构及行情源价格条件通过','目标合约的价格、交易规格与账户另行复核','决定当前行动')
+        '结构、行情源价格条件及资金风险通过','目标合约的价格、交易规格与账户另行复核','决定当前行动')
     ]],
     ['资金及风险',[
       check('区间有效',safeCheck(candidate,!!(rec||candidate?.validRange)),rec?fmt(rec.lower)+'–'+fmt(rec.upper):'—','有效价格边界','区间来自对应周期的支撑与压力','无有效区间则暂缓'),
       check('网格利润',safeCheck(rec,rec?.net>=defaults.minNetGridProfitPct),rec?fmt(rec.net)+'%':'—','最小单格净收益 ≥ '+defaults.minNetGridProfitPct+'%',
         '已扣估算手续费和滑点','无合格网格则暂缓'),
-      check('最小订单',safeCheck(rec?.orderQty,rec?.orderQty>=rec?.minQty&&rec?.orderQty*rec?.lower>=rec?.minNotional*(1-1e-10)),
-        rec?.orderQty!=null?fmt(rec.orderQty)+' 币 / '+asMoney(rec.orderQty*rec.lower):'待核验',verifiedRules&&rec?fmt(rec.minQty)+' 币 / '+asMoney(rec.minNotional):'目标合约规格待核验',
+      check('最小订单',safeCheck(rec?.orderQty??rec?.minimumOrderQty,(rec?.orderQty??rec?.minimumOrderQty)>=rec?.minQty&&
+        (rec?.orderQty??rec?.minimumOrderQty)*rec?.lower>=rec?.minNotional*(1-1e-10)),
+        rec?.orderQty!=null?fmt(rec.orderQty)+' 币 / '+asMoney(rec.orderQty*rec.lower):
+        rec?.minimumOrderQty!=null?fmt(rec.minimumOrderQty)+' 币（最小敞口估算）':'待核验',verifiedRules&&rec?fmt(rec.minQty)+' 币 / '+asMoney(rec.minNotional):'目标合约规格待核验',
         '按下限估算最小订单金额','订单规格须核验'),
       check('投入保证金',safeCheck(risk?.investment,(review?.investment??risk?.investment)<=risk?.capital),risk?.investment!=null?asMoney(review?.investment??risk.investment)+' · 估算最低 '+asMoney(risk.minimumInvestment):'—',
         asMoney(risk?.capital),'估算累积敞口所需保证金','超预算则暂缓'),
       check('压力损失',safeCheck(risk?.stressLoss,(review?.stressLoss??risk?.stressLoss)<=risk?.budget),asMoney(review?.stressLoss??risk?.stressLoss),asMoney(risk?.budget),'逐格累积仓位及止损滑点','超预算则暂缓'),
       check('止损及强平距离','UNKNOWN',rec?.orderQty!=null?'最大累积 '+fmt(rec.orderQty*rec.count)+' 币，强平价待核验':'—',
         '以实际强平价复核止损压力边界','公开行情无账户强平价及可用保证金','待人工复核'),
-      check('行情有效',valid?'PASS':unavailable?'UNKNOWN':'FAIL',
+      check('行情有效',analyzable?'PASS':valid?'UNKNOWN':unavailable?'UNKNOWN':'FAIL',
         marketSource,'三个周期的完整收盘K线及有效价格','指标与分析价格采用同一行情来源','缺少有效行情则暂停'),
       check('币安永续交易规格',rulesEntry?.unavailable?'FAIL':verifiedRules?'PASS':'UNKNOWN',rulesSource,targetSymbol,
         rules?.verifiedAt?'规格核验时间 '+rules.verifiedAt:'等待币安永续规格核验','规格缺失时只给理论参数'),
@@ -279,16 +316,17 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.2
   const executionStatus=!valid?'DATA_UNVERIFIED':rulesEntry?.unavailable?'TARGET_UNAVAILABLE':
     marketRisk.reason?'SAFETY_PAUSED':!rec?'NOT_SUITABLE':
     recheckFailed?'REASSESS_REQUIRED':riskFailed?'RISK_FAILED':!verifiedRules?'RULES_UNVERIFIED':
-    !ready?'WAIT_PRICE':!directlyComparable?'REFERENCE_ONLY':'ACCOUNT_REVIEW'
+    fallbackUsed?'REFERENCE_ONLY':!ready?'WAIT_PRICE':!directlyComparable?'REFERENCE_ONLY':'ACCOUNT_REVIEW'
   const plannedTrigger=rec&&!ready&&candidate.executionSettings.trigger.mode==='IMMEDIATE'?
-    buildTrigger({state:useReversal?d:trendState,markPrice:targetPrice??price,lower:rec.lower,upper:rec.upper,
+    buildTrigger({state:chosenState,markPrice:targetPrice??price,lower:rec.lower,upper:rec.upper,
       tickSize:rec.tickSize,theoretical:rec.theoretical,launchStatus:'WAIT_PRICE',dataValid:true}):
     review?.boundaryReady&&review.trigger.mode!=='WAIT'&&(ready||review?.trigger.mode==='WAIT_PRICE')?
       review.trigger:candidate?.executionSettings.trigger
+  const startupAdvice=executionStatus==='ACCOUNT_REVIEW'?'价格与预算通过，确认币安账户后再考虑启动':'不建议立即启动'
   const referencePlan=valid&&rec?{...candidate,executionSettings:{...candidate.executionSettings,
     trigger:{...plannedTrigger,executable:false}}}:null
   return {action,disposition,next,regime,marketSource,targetExchange,targetSymbol,rulesSource,strategyStatus,
-    entryStatus:finalDecision.entryStatus,executionStatus,finalDecision,marketRisk,trendPlan,reversalPlan,referencePlan,ended,
+    entryStatus:finalDecision.entryStatus,executionStatus,finalDecision,planTier,riskLevel,riskRating,startupAdvice,marketRisk,trendPlan,reversalPlan,referencePlan,ended,
     targetPrice,targetPriceSource,priceDiff,review,currency,price,trend,shock,over,position:pos,chasing,rangeHint,
     checklist,variant,signal,activeExit,observation:obs,minReversalPayoff:GRID_SELECTION.minReversalPayoff,
     spotLive,

@@ -119,8 +119,8 @@ export function withFutures(spot,futures,symbols,spotRules,reference) {
       const {error,...spotRow}=spotRows[symbol]??{}
       const quoteRow=quotes[symbol]??{}
       const alternative=references[symbol]
-      receive(symbol,{...spotRow,...quoteRow,baseSymbol:symbol,binanceRules:futures.rules?.()??null,reference:alternative?.quarterly?alternative:null,
-        referenceError:alternative?.error,spotRules:cache?.data[symbol],error,
+      receive(symbol,{...spotRow,...quoteRow,baseSymbol:symbol,binanceRules:futures.rules?.()??null,reference:alternative?.markPrice?alternative:null,
+        referenceError:alternative?.error,spotRules:cache?.data[symbol],error:quoteRow.quote||alternative?.markPrice||spotRow.spotQuote||spotRow.spotQuarterly||spotRow.spotHourly||spotRow.spotFourHour?null:error,
         at:complete(quoteRow)?quoteRow.quote.at:alternative?.at??spotRow.at??quoteRow.quote?.at})
     }
   }}

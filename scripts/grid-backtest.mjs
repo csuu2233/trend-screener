@@ -4,7 +4,6 @@ import {pathToFileURL} from 'node:url'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {analyze} from '../site/grid-engine.mjs'
-import {gridDecision} from '../site/grid-decision.mjs'
 import {roundToTick} from '../site/grid-risk.mjs'
 import {quarter} from '../site/grid-reversal.mjs'
 
@@ -22,6 +21,7 @@ async function releasedModule(ref,module) {
   execFileSync('tar',['-xf','-','-C',directory],{input:archive})
   return import(pathToFileURL(join(directory,module)))
 }
+const {gridDecision}=await releasedModule('e3ea991','site/grid-decision.mjs')
 const v21=await releasedModule('11c92a4','site/grid-decision.mjs')
 const v1=await releasedModule('ce073b3','site/grid-auto-plan.mjs')
 function decide(version,row,now) {

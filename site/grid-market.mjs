@@ -54,11 +54,14 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly
           candleCache.set(key,bars)
           return bars
         }
-        const [h,f,q,ticker]=await Promise.all([get(c.filterTimeframe,hour),get(c.trendTimeframe,4*hour),
+        const part=(interval,step)=>quarterly?get(interval,step).catch(error=>error):get(interval,step)
+        const [h,f,q,ticker]=await Promise.all([part(c.filterTimeframe,hour),part(c.trendTimeframe,4*hour),
           quarterly?get('15m',hour/4).catch(error=>error):null,
           quarterly?request('/ticker/price?'+new URLSearchParams({symbol})).catch(()=>null):null])
-        receive(symbol,{data:analyze(h,f),at:serverTime,...(quarterly?
-          {spotHourly:h,spotFourHour:f,spotQuarterly:Array.isArray(q)?q:null,quarterError:q instanceof Error?q.message:null,
+        const data=Array.isArray(h)&&Array.isArray(f)?analyze(h,f):null
+        receive(symbol,{data,at:serverTime,...(quarterly?
+          {spotHourly:Array.isArray(h)?h:null,spotFourHour:Array.isArray(f)?f:null,
+            spotQuarterly:Array.isArray(q)?q:null,quarterError:[h,f,q].find(item=>item instanceof Error)?.message,
             spotQuote:Number(ticker?.price)>0?{price:Number(ticker.price),expiresAt:serverTime+120000}:null}:{})})
       } catch(error){receive(symbol,{error:error.message})}
     }))

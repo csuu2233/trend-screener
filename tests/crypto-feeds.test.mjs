@@ -34,9 +34,10 @@ test('Binance failure uses OKX USDT perpetual K-lines and still requires strateg
   })
   assert.equal(decision.marketSource,'OKX 永续')
   assert.equal(decision.price,101)
-  assert.equal(decision.plan,null)
+  assert.ok(decision.referencePlan)
+  assert.equal(decision.startupAdvice,'不建议立即启动')
   assert.match(decision.trendPlan.reason,/没有同时满足/)
-  assert.equal(decision.executionStatus,'NOT_SUITABLE')
+  assert.notEqual(decision.executionStatus,'ACCOUNT_REVIEW')
 })
 
 test('fresh Binance selection does not request backup or spot',async()=>{
@@ -83,7 +84,8 @@ test('expired quote keeps same-exchange closed K-lines as observation',async()=>
   const result=gridDecision({reference:{...reference,expiresAt:now}},{now})
   assert.equal(result.marketSource,'OKX 永续收盘K线')
   assert.equal(result.price,101)
-  assert.equal(result.plan,null)
+  assert.ok(result.referencePlan)
+  assert.equal(result.startupAdvice,'不建议立即启动')
   assert.match(result.next,/过期/)
 })
 
@@ -132,7 +134,8 @@ test('dual perpetual outage can use valid spot yet rejects missing data from all
   await withFutures(spotClient,primary,[symbol],null,secondary).load((_,row)=>{
     const result=gridDecision(row,{now})
     assert.equal(result.marketSource,'OKX 现货')
-    assert.equal(result.strategyStatus,'WAIT_MARKET')
+    assert.ok(result.referencePlan)
+    assert.equal(result.startupAdvice,'不建议立即启动')
   })
   const downSpot={async load(){throw Error('Spot failed')}}
   await withFutures(downSpot,primary,[symbol],null,secondary).load((_,row)=>{

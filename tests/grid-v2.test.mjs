@@ -29,12 +29,13 @@ function rowAt(side,n) {
     futuresBars1h:h,futuresBars4h:f,futuresBars15m:q}}
 }
 for(const side of [1,-1])test('shock, closed-pivot confirmation and exit · '+side,()=>{
-  const wait=side===1?'等待超跌企稳':'等待超涨受阻'
   for(const n of [9,12,13]) {
     const {row,now}=rowAt(side,n)
     const d=gridDecision(row,{now})
-    assert.ok([wait,'暂停启动网格'].includes(d.action))
-    assert.equal(d.plan,null)
+    assert.ok(d.referencePlan)
+    assert.equal(d.strategy,'顺势')
+    assert.equal(d.startupAdvice,'不建议立即启动')
+    assert.ok(['HIGH','EXTREME'].includes(d.riskLevel))
     if(n===12)assert.equal(reversalSignals(row.futuresBars1h,row.futuresBars15m).observation.level,undefined)
   }
   const {row,now}=rowAt(side,14)
@@ -64,8 +65,8 @@ test('funds and data safety never fall back to chasing the opposite grid',()=>{
   for(const broken of [{...row,futuresBars15m:null},
     {...row,quote:{...row.quote,expiresAt:now}}]) {
     const d=gridDecision(broken,{now})
-    assert.equal(d.action,'行情或账户条件待核验')
-    assert.equal(d.plan,null)
+    assert.ok(d.referencePlan)
+    assert.equal(d.startupAdvice,'不建议立即启动')
   }
 })
 
@@ -172,7 +173,9 @@ for(const side of [1,-1]) {
     assert.equal(decision.regime,side===1?'强势上涨':'强势下跌')
     assert.equal(decision.over,side===1?'超涨':'超跌')
     assert.equal(decision.finalDecision.priority,'P0')
-    assert.equal(decision.referencePlan,null)
+    assert.equal(decision.referencePlan.recommendation.direction,side===1?'LONG':'SHORT')
+    assert.equal(decision.riskLevel,'EXTREME')
+    assert.equal(decision.startupAdvice,'不建议立即启动')
     assert.match(decision.next,/强度回落/)
   })
 }

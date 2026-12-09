@@ -31,7 +31,7 @@ function ranges(hourly,fourHour,lookbacks,price) {
   return candidates
 }
 
-export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,spotPrice,exchangeRules,marketData,targetRules,currency='USDT',preferences={},account={},reversal=null,locationFilter=false}) {
+export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,spotPrice,exchangeRules,marketData,targetRules,currency='USDT',preferences={},account={},reversal=null,locationFilter=false,riskReference=false}) {
   const ruleFees=targetRules?{makerFee:targetRules.makerFee,takerFee:targetRules.takerFee}:null
   const config={...AUTO_PLAN_DEFAULTS,...Object.fromEntries(Object.entries(ruleFees??{}).filter(([,v])=>Number.isFinite(v)&&v>=0)),...preferences}
   const {capital,maxLossPct,riskRewardTarget}=config
@@ -101,9 +101,9 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
         const gaps=levels.slice(1).map((v,i)=>v-levels[i])
         if(Math.min(...gaps)<config.minSpacingATR*atr||Math.max(...gaps)>config.maxSpacingATR*atr)continue
         const net=Math.min(...levels.slice(1).map((v,i)=>(v-levels[i])/v-fees))*100
-        if(net<config.minNetGridProfitPct)continue
+        if(!riskReference&&net<config.minNetGridProfitPct)continue
         const rank=gaps.reduce((s,v)=>s+Math.abs(v/atr-config.targetSpacingATR),0)/count+
-          (gridMode==='ARITHMETIC'?.025:0)
+          (gridMode==='ARITHMETIC'?.025:0)+(riskReference?Math.max(0,config.minNetGridProfitPct-net):0)
         const structure={lower,upper,source,count,gridMode,net,rank,ready:ready&&stopsReady,
           trigger,stops,lowStress,highStress,position,entryZone:reversal?[0,1]:[min,max],
           reversal:!!reversal}

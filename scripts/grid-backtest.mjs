@@ -22,13 +22,18 @@ async function releasedModule(ref,module) {
   execFileSync('tar',['-xf','-','-C',directory],{input:archive})
   return import(pathToFileURL(join(directory,module)))
 }
-const v211=await releasedModule('11c92a4','site/grid-decision.mjs')
+const v21=await releasedModule('11c92a4','site/grid-decision.mjs')
 const v1=await releasedModule('ce073b3','site/grid-auto-plan.mjs')
 function decide(version,row,now) {
   if(version==='V2.2')return gridDecision(row,{now})
-  if(version==='V2.1')return v211.gridDecision(row,{now})
+  if(version==='V2.1')return v21.gridDecision(row,{now})
   const market=analyze(row.futuresBars1h,row.futuresBars4h)
-  return {plan:v1.generateAutoPlan({...row,state:market.state}),regime:market.state,strategy:'顺势',
+  const plan=v1.generateAutoPlan({...row,state:market.state})
+  if(plan.recommendation) {
+    const {makerFee,takerFee,slippageRate}=v1.AUTO_PLAN_DEFAULTS
+    Object.assign(plan.recommendation,{makerFee,takerFee,slippageRate})
+  }
+  return {plan,regime:market.state,strategy:'顺势',
     disposition:'立即',price:row.quote.markPrice}
 }
 const entered=decision=>decision.plan?.launchStatus==='READY_FOR_REVIEW'&&decision.disposition.startsWith('立即')
@@ -115,6 +120,8 @@ function settle(grid,price,reason) {
   return {...grid,reason}
 }
 function metrics(trades,periodHours,warningMisses) {
+  if(trades.some(t=>![t.cash,t.drawdown,t.fees,t.slippage,t.hours,t.r.investment].every(Number.isFinite)))
+    throw Error('模拟产生成交或费用异常')
   const sum=(items,k)=>items.reduce((a,b)=>a+b[k],0)
   const wins=trades.filter(t=>t.cash>0), losses=trades.filter(t=>t.cash<0)
   const environments=Object.fromEntries([...new Set(trades.map(t=>t.regime))].map(r=>

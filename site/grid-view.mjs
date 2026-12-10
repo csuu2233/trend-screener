@@ -1,14 +1,15 @@
 import {GRID_CONFIG as c} from './grid-engine.mjs'
-import {marketClient,refreshControl} from './grid-market.mjs?v=2.3'
-import {futuresClient,withFutures} from './grid-futures.mjs?v=2.3'
-import {executionCard,renderExecution,freshQuote,copyExecution,recommendationFields} from './grid-execution-view.mjs?v=2.3'
-import {gridDecision} from './grid-decision.mjs?v=2.3'
-import {quarter} from './grid-reversal.mjs?v=2'
-import {okxMarketClient} from './okx-market.mjs?v=2.3'
+import {marketClient,refreshControl} from './grid-market.mjs?v=3.0'
+import {futuresClient,withFutures} from './grid-futures.mjs?v=3.0'
+import {executionCard,renderExecution,freshQuote,copyExecution,recommendationFields} from './grid-execution-view.mjs?v=3.0'
+import {gridDecision} from './grid-decision.mjs?v=3.0'
+import {FRAME_MS,gridModeConfig} from './grid-periods.mjs'
+import {okxMarketClient} from './okx-market.mjs?v=3.0'
 import {binanceRulesCatalog} from './grid-binance-rules.mjs'
 const el=id=>document.getElementById(id)
 const panel=el('gridPanel'), tab=el('gridTab'), refresh=el('gridRefresh')
-const target=el('gridTarget')
+const target=el('gridTarget'), modePicker=el('gridMode')
+const activeMode=()=>gridModeConfig(modePicker.value)
 const manualMarks=new Map()
 const inputFor={BTCUSDT:el('gridMarkBTC'),ETHUSDT:el('gridMarkETH')}
 const targetSymbol=source=>source.slice(0,-4)+target.value
@@ -23,8 +24,10 @@ function oscillator(values) {
   return '<svg viewBox="0 0 440 84" aria-label="ADX独立纵轴">'+lines+'<polyline fill="none" stroke="#6c63a1" points="'+values.map((v,i)=>i*410/(values.length-1)+','+y(v)).join(' ')+'"/></svg>'
 }
 function expires(row) {
-  const last=Math.max(row.spotQuarterly?.at(-1)?.end??0,row.futuresBars15m?.at(-1)?.end??0,row.reference?.quarterly?.at(-1)?.end??0)
-  return last?last+quarter+1+c.ingestionGraceMs:Infinity
+  const mode=activeMode(), frame=mode.structure
+  const last=Math.max(...[row.spotCandles,row.futuresCandles,row.reference?.candles]
+    .map(candles=>candles?.[frame]?.at(-1)?.end??0))
+  return last?last+FRAME_MS[frame]+1+mode.ingestionGraceMs:Infinity
 }
 const marks={PASS:'✓',FAIL:'✕',UNKNOWN:'?',NA:'—'}
 function checks(decision,opened,symbol) {
@@ -37,7 +40,7 @@ function checks(decision,opened,symbol) {
 }
 const directionName={LONG:'做多',SHORT:'做空',NEUTRAL:'中性'}
 function strategyComparison(decision,opened,symbol) {
-  const {trendPlan,reversalPlan,finalDecision,signal}=decision
+  const {trendPlan,reversalPlan,finalDecision,signal,labels}=decision
   const number=x=>Number.isFinite(x)?fmt(x):'—'
   const status=(ok,label,value,threshold,impact)=>'<li><strong><span data-check="'+
     (ok==null?'UNKNOWN':ok?'PASS':'FAIL')+'">'+(ok==null?'?':ok?'✓':'✕')+'</span> '+esc(label)+'</strong><br>'+
@@ -45,14 +48,14 @@ function strategyComparison(decision,opened,symbol) {
   return '<div class="grid-strategies">'+[['trend','顺势',trendPlan],['reversal','逆势',reversalPlan]].map(([key,label,p])=>{
     const main=finalDecision.main===key
     const risk=p.reference?.riskEstimate
-    let body=key==='trend'?status(!!p.direction,'趋势环境',decision.regime,'4H方向及1H强度符合规则','不满足则继续观察')+
+    let body=key==='trend'?status(!!p.direction,'趋势环境',decision.regime,labels.trend+'方向及'+labels.environment+'强度符合规则','不满足则继续观察')+
       status(p.reference?p.entryReady:null,'入场位置',number(decision.position*100)+'%',decision.rangeHint??'有效网格区间','价格到位后重新复核'):
-      status(signal?true:null,'预警',decision.over+' · '+decision.shock,'1H超买超卖或异常波动','等待有效15m结构')+
+      status(signal?true:null,'预警',decision.over+' · '+decision.shock,labels.environment+'超买超卖或异常波动','等待有效15m结构')+
       (signal?'<li>阶段极值 '+number(signal.extreme)+' · 突破位 '+number(signal.confirmed?.level??decision.observation?.level)+
         ' · 潜在目标 '+number(signal.confirmed?.target??decision.observation?.target)+'</li>':'')+
       status(signal?!!(signal.confirmed||decision.observation?.held):null,'止跌或受阻',key==='reversal'&&signal?.side===1?'做多观察':'等待同向结构',
-        '三根15m完整K线及有效摆动','未成立则继续等待')+
-      status(signal?!!signal.confirmed:null,'15m结构确认',signal?.confirmed?'已确认':'尚未确认','突破及至少一项辅助条件','未确认则继续观察')+
+        '三根'+labels.structure+'完整K线及有效摆动','未成立则继续等待')+
+      status(signal?!!signal.confirmed:null,labels.structure+'结构确认',signal?.confirmed?'已确认':'尚未确认','突破及至少一项辅助条件','未确认则继续观察')+
       status(p.space==null?null:p.spaceOK,'止盈空间','价格盈亏比 '+number(p.space),'≥ '+decision.minReversalPayoff,'空间不足时暂停逆势入场')
     body+=status(p.riskPassed,'资金风险',risk?number(p.review?.stressLoss??risk.stressLoss)+' / '+number(risk.budget)+' '+decision.currency:'待核验',
       '压力损失及保证金均在预算内',risk?.failures.join('；')||'超预算则暂停启动')
@@ -67,14 +70,14 @@ function strategyComparison(decision,opened,symbol) {
   }).join('')+'</div>'
 }
 function card(symbol,row={},busy,opened,decision) {
-  const d=decision.base, m=d?.metrics
+  const d=decision.base, m=d?.metrics, {labels}=decision
   const number=x=>Number.isFinite(x)?fmt(x):'—'
   const next15=decision.quarterly?.end
   const candle=decision.quarterly
   const candleDir=candle?(candle.close>candle.open?'阳':candle.close<candle.open?'阴':'平'):'—'
   return '<article class="grid-card"><header><b>'+({BTCUSDT:'比特币',ETHUSDT:'以太坊'}[symbol])+' · 目标 '+esc(decision.targetSymbol)+
     '</b><small>'+(busy?'正在更新':'北京时间 '+time(row.at))+'</small></header><h3>'+esc(decision.regime)+'</h3>'+
-    '<p>1H ADX '+number(m?.history.at(-1))+' · '+esc(decision.over)+' · '+esc(decision.shock)+'</p>'+
+    '<p>'+labels.environment+' ADX '+number(m?.history.at(-1))+' · '+esc(decision.over)+' · '+esc(decision.shock)+'</p>'+
     quoteSummary(row,busy,decision.marketSource)+
     '<p>位置参考价 '+number(decision.price)+' USDT · '+esc(decision.marketSource)+(decision.plan?.recommendation?.position!=null?
       ' · 方案区间位置 '+number(decision.plan.recommendation.position*100)+'%':'')+'</p>'+
@@ -91,13 +94,13 @@ function card(symbol,row={},busy,opened,decision) {
     (decision.ended?'<small>上一轮逆势信号已结束。</small>':'')+'</details>'+
     '<h4>下一步操作</h4><p>'+esc(decision.next)+'</p>'+
     (d?'<details data-part="chart" '+(opened.has(symbol+'chart')?'open':'')+'><summary>行情图表 · 最近60根</summary>'+
-      '<p>4H ATR '+number(decision.fourHour?.atr)+' · 1H ATR '+number(decision.hourly?.atr)+' · 1H RSI '+
-      number(decision.hourly?.rsi)+' · 15m ATR '+number(decision.quarterly?.atr)+' · 15m RSI '+number(decision.quarterly?.rsi)+'</p>'+
-      '<p>4H 支撑 / 压力 '+number(decision.levels4h?.support)+' / '+number(decision.levels4h?.resistance)+
-      '<br>1H 涨跌 '+number(decision.hourlyMove*100)+'% · 布林带 '+[decision.hourly?.lower,decision.hourly?.mid,decision.hourly?.upper].map(number).join(' / ')+
-      '<br>15m 收盘 '+time(next15)+' · '+candleDir+'线 · 结构低 / 高 '+number(decision.quarterLevels?.support)+' / '+
+      '<p>'+labels.trend+' ATR '+number(decision.fourHour?.atr)+' · '+labels.environment+' ATR '+number(decision.hourly?.atr)+' · '+labels.environment+' RSI '+
+      number(decision.hourly?.rsi)+' · '+labels.structure+' ATR '+number(decision.quarterly?.atr)+' · '+labels.structure+' RSI '+number(decision.quarterly?.rsi)+'</p>'+
+      '<p>'+labels.range+' 支撑 / 压力 '+number(decision.levels4h?.support)+' / '+number(decision.levels4h?.resistance)+
+      '<br>'+labels.environment+' 涨跌 '+number(decision.hourlyMove*100)+'% · 布林带 '+[decision.hourly?.lower,decision.hourly?.mid,decision.hourly?.upper].map(number).join(' / ')+
+      '<br>'+labels.structure+' 收盘 '+time(next15)+' · '+candleDir+'线 · 结构低 / 高 '+number(decision.quarterLevels?.support)+' / '+
       number(decision.quarterLevels?.resistance)+' · 布林带 '+[candle?.lower,candle?.mid,candle?.upper].map(number).join(' / ')+'</p>'+
-      '<h4>4H K线</h4>'+candleSvg(d.f)+'<h4>1H K线</h4>'+candleSvg(d.h)+'<h4>1H ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
+      '<h4>'+labels.trend+' K线</h4>'+candleSvg(d.f)+'<h4>'+labels.environment+' K线</h4>'+candleSvg(d.h)+'<h4>'+labels.environment+' ADX(14)</h4>'+oscillator(d.strength)+'</details>':'')+'</article>'
 }
 function quoteSummary(row,busy,source) {
   const quote=freshQuote(row)
@@ -118,7 +121,7 @@ let displayRows={}, displayInfo={busy:false,requested:0,next:0}
 let expiryTimer
 function decisionFor(symbol,row,info,now=Date.now()) {
   const contract=targetSymbol(symbol)
-  return gridDecision({...row,baseSymbol:symbol},{now,unavailable:info.busy,targetSymbol:contract,
+  return gridDecision({...row,baseSymbol:symbol},{now,mode:activeMode().id,unavailable:info.busy,targetSymbol:contract,
     rulesEntry:catalog.get(contract,now,row.binanceRules?.[contract]),manualMark:manualMarks.get(contract)})
 }
 function paint(rows,info) {
@@ -150,7 +153,10 @@ cards.addEventListener('click',event=>{
   const root=button.closest('[data-symbol]')
   copyExecution(root,updateExecution(root))
 })
-const control=refreshControl({client,visible:()=>!document.hidden,paint,atBoundary:quarter})
+const control=refreshControl({client,visible:()=>!document.hidden,paint,interval:activeMode().fullRefreshMs,
+  atBoundary:()=>FRAME_MS[activeMode().structure],grace:()=>activeMode().ingestionGraceMs,
+  loadOptions:()=>({mode:activeMode().id})})
+modePicker.addEventListener('change',()=>control.switchMode())
 function activate(on){
   clearTimeout(expiryTimer)
   document.body.classList.toggle('grid-mode',on)

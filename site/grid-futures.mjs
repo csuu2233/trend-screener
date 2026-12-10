@@ -1,5 +1,6 @@
 import {positive} from './grid-risk.mjs'
-import {closed,hour} from './grid-market.mjs'
+import {closed} from './grid-market.mjs?v=3.0'
+import {FRAME_MS,gridModeConfig,requestFrames,requiredFrames} from './grid-periods.mjs'
 import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 const base='https://fapi.binance.com'
 export const quoteMaxAge=2*60*1000
@@ -12,7 +13,7 @@ export function validatedQuote(last,mark,tickSize,now,requireTick=true) {
   if (!times.every(t=>Number.isSafeInteger(t)&&t<=now+10000&&now-t<quoteMaxAge))
     throw Error('合约报价过期或时间异常')
   const funding=mark.lastFundingRate==null||mark.lastFundingRate===''?NaN:Number(mark.lastFundingRate)
-  return {lastPrice,markPrice,tickSize,funding,expiresAt:Math.min(...times)+quoteMaxAge,at:Math.max(...times)}
+  return {lastPrice,markPrice,tickSize,funding,nextFundingAt:Number(mark.nextFundingTime),expiresAt:Math.min(...times)+quoteMaxAge,at:Math.max(...times)}
 }
 
 export function instrumentRules(contract) {
@@ -53,7 +54,7 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
     infoExpires=now()+metadataTTL
     return info
   }
-  return {rules:()=>now()<infoExpires?rules:null,async load(symbols,{full=true}={}) {
+  return {rules:()=>now()<infoExpires?rules:null,async load(symbols,{full=true,mode}={}) {
     if(now()<retryAt) throw Error('币安合约接口暂不可用，等待下次刷新')
     const marks=await request('/fapi/v1/premiumIndex')
     const [lasts,contracts]=await Promise.all([request('/fapi/v2/ticker/price'),metadata().catch(()=>[])])
@@ -77,15 +78,16 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
             const key=symbol+interval, old=candleCache.get(key)
             if(!full&&old?.at(-1).end>=Math.floor(cutoff/step)*step-1)return old
             const rows=await request('/fapi/v1/klines?'+new URLSearchParams({symbol,interval,endTime:cutoff,limit:300}))
-            const data=closed(rows,step,cutoff)
+            const data=closed(rows,step,cutoff,mode?gridModeConfig(mode).ingestionGraceMs:undefined)
             candleCache.set(key,data)
             return data
           }
-          try {
-            [result.futuresBars1h,result.futuresBars4h,result.futuresBars15m]=await Promise.all([
-              bars('1h',hour),bars('4h',4*hour),includeQuarter?bars('15m',hour/4):null])
-          }
-          catch(error){result.futuresBarsError=error.message}
+          const frames=mode?requestFrames(gridModeConfig(mode)):includeQuarter?['1h','4h','15m']:['1h','4h']
+          const values=await Promise.allSettled(frames.map(frame=>bars(frame,FRAME_MS[frame])))
+          result.futuresCandles=Object.fromEntries(values.flatMap((value,i)=>value.status==='fulfilled'?[[frames[i],value.value]]:[]))
+          const {'1h':h,'4h':f,'15m':q}=result.futuresCandles
+          Object.assign(result,{futuresBars1h:h,futuresBars4h:f,futuresBars15m:q,
+            futuresBarsError:values.find(value=>value.status==='rejected')?.reason.message})
         }
         return [symbol,result]
       } catch(error){return [symbol,{targetQuotes:quotes,quoteError:error.message}]}
@@ -97,20 +99,24 @@ export function withFutures(spot,futures,symbols,spotRules,reference) {
   return {get retryAt(){return reference?0:spot.retryAt}, async load(receive,options) {
     const quotes=await futures.load(symbols,options)
       .catch(error=>Object.fromEntries(symbols.map(s=>[s,{quoteError:error.message}])))
-    const complete=row=>row?.quote&&row.futuresBars1h&&row.futuresBars4h&&row.futuresBars15m
+    const frames=options?.mode&&requiredFrames(gridModeConfig(options.mode))
+    const complete=row=>row?.quote&&(frames?frames.every(frame=>row.futuresCandles?.[frame]):
+      row.futuresBars1h&&row.futuresBars4h&&row.futuresBars15m)
+    const completeReference=row=>frames?frames.every(frame=>row?.candles?.[frame]):row?.quarterly
+    const completeSpot=row=>frames?frames.every(frame=>row?.spotCandles?.[frame]):row?.spotQuarterly
     const missing=symbols.filter(s=>!complete(quotes[s]))
     const references=reference&&missing.length?await reference.swapRows(missing,options)
       .catch(error=>Object.fromEntries(missing.map(s=>[s,{error:error.message}]))):{}
-    const spotSymbols=missing.filter(s=>!references[s]?.quarterly)
+    const spotSymbols=missing.filter(s=>!completeReference(references[s]))
     const spotRows={}
     if(spotSymbols.length) {
       try {await spot.load((symbol,row)=>{spotRows[symbol]=row},{...options,symbols:spotSymbols})}
       catch(error){for(const symbol of spotSymbols)spotRows[symbol]={error:error.message}}
     }
-    const missingSpot=spotSymbols.filter(s=>!spotRows[s]?.spotQuarterly)
+    const missingSpot=spotSymbols.filter(s=>!completeSpot(spotRows[s]))
     if(missingSpot.length&&reference?.spotRows) {
       const fallback=await reference.spotRows(missingSpot,options).catch(()=>null)
-      for(const symbol of missingSpot)if(fallback?.[symbol]?.spotQuarterly)spotRows[symbol]=fallback[symbol]
+      for(const symbol of missingSpot)if(completeSpot(fallback?.[symbol]))spotRows[symbol]=fallback[symbol]
     }
     if(spotRules&&spotSymbols.some(s=>spotRows[s]?.data)&&(!cache||cache.expires<=Date.now())) {
       try {cache={data:await spotRules(symbols),expires:Date.now()+metadataTTL}} catch {cache=null}

@@ -45,9 +45,15 @@
       </section>
 
       <section id="gridPanel" hidden aria-labelledby="gridHeading">
-        <div class="grid-heading"><div><h2 id="gridHeading">趋势过滤网格 V2.3</h2><p>4H趋势 · 1H环境 · 15m结构</p></div><button id="gridRefresh" class="primary-button">刷新行情</button></div>
+        <div class="grid-heading"><div><h2 id="gridHeading">趋势过滤网格 V3.0</h2><p>双周期 · 币安网格参考</p></div><button id="gridRefresh" class="primary-button">刷新行情</button></div>
         <p>USDT 永续合约趋势 · 行情来源见各标的 · 北京时间 UTC+8</p>
         <div class="grid-source-controls">
+          <label>周期模式
+            <select id="gridMode">
+              <option value="short" selected>短周期 · 1H＋15m＋5m</option>
+              <option value="standard">标准 · 4H＋1H＋15m</option>
+            </select>
+          </label>
           <label>币安目标永续合约
             <select id="gridTarget"><option value="USDT">USDT</option><option value="USDC">USDC</option></select>
           </label>
@@ -97,7 +103,7 @@
   </div>
   <dialog id="updateDialog"><form method="dialog"><button class="close" aria-label="关闭">×</button><p class="eyebrow">MANUAL UPDATE</p><h2>运行最新扫描</h2><p>仓库拥有者可使用仅授权本仓库、具备 Actions 写入权限的 GitHub Fine-grained Token。令牌只在本页内存中使用，不会保存。</p><label for="token">GitHub Token</label><input id="token" type="password" autocomplete="off" placeholder="github_pat_…"><label for="updateMarket">扫描市场</label><select id="updateMarket"><option value="all">全部市场</option><option value="ashare">仅 A股</option><option value="us">仅美股</option><option value="crypto">仅加密</option></select><div class="dialog-actions"><button id="openActions" class="subtle-button" type="button">去 Actions 手动运行</button><button id="runUpdate" class="primary-button" type="button">启动更新</button></div><p id="updateMessage" class="dialog-message"></p></form></dialog>
   <script src="./app.js?v=feeds-1" defer></script>
-  <script type="module" src="./grid-view.mjs?v=2.3"></script>
+  <script type="module" src="./grid-view.mjs?v=3.0"></script>
   <script type="module" src="./option-view.mjs?v=feeds-1"></script>
 </body>
 </html>

@@ -28,6 +28,18 @@ export function recommendationFields(plan) {
   return fields
 }
 
+export function exitReference(decision) {
+  const risk=decision.referencePlan?.riskEstimate
+  if(!(risk?.capital>0&&risk.budget>0&&decision.riskRewardTarget>0))return null
+  const amount=(value)=>displayNumber(Math.round(value*10000)/10000)
+  const profit=risk.budget*decision.riskRewardTarget
+  return {fields:[
+    ['PNL 止盈',amount(profit)+' '+decision.currency],['PNL 止损','−'+amount(risk.budget)+' '+decision.currency],
+    ['ROI 止盈',amount(100*profit/risk.capital)+'%'],['ROI 止损','−'+amount(100*risk.budget/risk.capital)+'%']
+  ],note:'价格、PNL、ROI 是独立触发方式，请在币安界面核对后择一。ROI 按策略本金 '+amount(risk.capital)+' '+decision.currency+
+    ' 示意，实际按机器人初始保证金换算。止损正负号以实际界面为准。'}
+}
+
 export function executionReference(decision) {
   const {referencePlan:plan,executionStatus,currency}=decision
   const fields=recommendationFields(plan)
@@ -45,6 +57,11 @@ export function executionReference(decision) {
   const conclusion=decision.riskRating+' · '+decision.startupAdvice+'。'+recheck
   fields.unshift(['目标合约','Binance '+decision.targetSymbol],['行情来源',decision.marketSource],
     ['币安交易规格',decision.rulesSource],['策略类型',decision.strategy])
+  const exits=exitReference(decision)
+  fields.push(['建议运行周期',decision.runtime],
+    ['价格退出触发','优先标记价格 · 以目标合约界面为准'],
+    ['止盈止损终止时平仓','建议开启'],
+    ['订单失败或风控终止时平仓','建议单独开启'])
   const fundingBlocked=risk.passed===false||decision.review?.budgetPass===false
   fields.push(['每格订单数量',fundingBlocked?'超预算 · 暂不建议数量':Number.isFinite(r.orderQty)?
     displayNumber(r.orderQty)+' 币':r.minimumOrderQty!=null?'理论方案 · 待核验':'待核验'],
@@ -53,6 +70,11 @@ export function executionReference(decision) {
     ['单格净收益',Number.isFinite(r.net)?displayNumber(Math.round(r.net*10000)/10000)+'%':'待核验'],
     ['估算最大压力损失',money(decision.review?.stressLoss??risk.stressLoss)],
     ['估算最低投入金额',money(risk.minimumInvestment)],['风险预算',money(risk.budget)])
+  if(decision.mode?.id==='short')fields.push(
+    ['资金费压力预留',decision.funding?.rate==null?'待核验':money(risk.fundingCost)],
+    ['资金费参考',decision.funding?.rate==null?'目标费率待核验':
+      displayNumber(Math.round(decision.funding.rate*1000000)/10000)+'% · '+decision.funding.periods+'期 · '+decision.funding.source+
+      (decision.funding.assumed?' · 按8小时间隔估算':'')])
   if(decision.targetPrice) {
     fields.push(['目标标记价',money(decision.targetPrice)+' · '+decision.targetPriceSource],
       ['目标价相对分析价',displayNumber(Math.round(decision.priceDiff*100000)/1000)+'%'])
@@ -62,10 +84,10 @@ export function executionReference(decision) {
   const explanation='区间依据 '+r.source+'。'+(r.theoretical?'价格为理论值，精度及资金待核验。':'价格已按目标永续步长计算。')+
     (plan.executionSettings.trigger.mode==='WAIT_PRICE'?'触发价格到位后重新确认趋势和风险。':'')
   const notes=[source,conclusion,explanation,...risk.failures]
-  const riskNames=new Set(['每格订单数量','估算保证金','建议杠杆','单格净收益','估算最大压力损失','估算最低投入金额','风险预算'])
+  const riskNames=new Set(['每格订单数量','估算保证金','建议杠杆','单格净收益','估算最大压力损失','估算最低投入金额','风险预算','资金费压力预留','资金费参考'])
   const riskFields=fields.filter(([label])=>riskNames.has(label))
-  return {fields:fields.filter(([label])=>!riskNames.has(label)),riskFields,notes,tier,text:[decision.targetSymbol+' · '+tier,
-    ...fields.map(([label,value])=>label+' '+value),...notes].join('\n')}
+  return {fields:fields.filter(([label])=>!riskNames.has(label)),riskFields,notes,tier,exits,text:[decision.targetSymbol+' · '+tier,
+    ...fields.map(([label,value])=>label+' '+value),...notes,...(exits?[exits.note,...exits.fields.map(([k,v])=>k+' '+v)]:[])].join('\n')}
 }
 
 export function renderExecution(root,decision,riskOpen=root.querySelector('details[data-part="risk"]')?.open) {
@@ -82,6 +104,8 @@ export function renderExecution(root,decision,riskOpen=root.querySelector('detai
   const details=fields=>'<dl class="grid-recommendation">'+fields.map(([label,value])=>
     '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
   result.innerHTML='<p><strong>'+esc(reference.tier)+'</strong><br><small>'+esc(source)+'</small></p>'+details(reference.fields)+
+    (reference.exits?'<details><summary>PNL 与 ROI 退出参考</summary>'+details(reference.exits.fields)+
+      '<small>'+esc(reference.exits.note)+'</small></details>':'')+
      '<details data-part="risk" '+(riskOpen?'open':'')+'><summary>资金风险明细</summary>'+details(reference.riskFields)+
     [conclusion,...notes].map(note=>'<small>'+esc(note)+'</small>').join('')+'</details>'
   return reference.text

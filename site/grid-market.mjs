@@ -1,7 +1,8 @@
 import {GRID_CONFIG as c, analyze} from './grid-engine.mjs'
+import {FRAME_MS,gridModeConfig,requestFrames} from './grid-periods.mjs'
 const base='https://data-api.binance.vision/api/v3'
 export const hour=3600000
-export function closed(rows, step, cutoff) {
+export function closed(rows, step, cutoff, grace=c.ingestionGraceMs) {
   if (!Array.isArray(rows) || !Number.isSafeInteger(cutoff)) throw Error('行情或服务器时间无效')
   let previous, bars=[]
   for (const row of rows) {
@@ -16,7 +17,7 @@ export function closed(rows, step, cutoff) {
     bars.push({open,high,low,close,end})
   }
   if (bars.length<c.minClosedCandles) throw Error('连续已收盘K线不足250根')
-  if (bars.at(-1).end < Math.floor((cutoff-c.ingestionGraceMs)/step)*step-1) throw Error('最新收盘K线过期')
+  if (bars.at(-1).end < Math.floor((cutoff-grace)/step)*step-1) throw Error('最新收盘K线过期')
   return bars
 }
 export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly=false}={}) {
@@ -41,7 +42,7 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly
     return {serverTime,bars}
   }, metadata(symbols){
     return request('/exchangeInfo?'+new URLSearchParams({symbols:JSON.stringify(symbols)}))
-  }, async load(receive,{full=true,symbols=c.symbols}={}) {
+  }, async load(receive,{full=true,symbols=c.symbols,mode}={}) {
     const {serverTime}=await request('/time')
     if (!Number.isSafeInteger(serverTime) || Math.abs(now()-serverTime)>300000) throw Error('行情服务器时间异常')
     await Promise.all(symbols.map(async symbol=>{
@@ -50,27 +51,31 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly
           const key=symbol+interval, old=candleCache.get(key)
           if(!full&&old?.at(-1).end>=Math.floor(serverTime/step)*step-1)return old
           const bars=closed(await request('/klines?'+new URLSearchParams({
-            symbol,interval,endTime:serverTime,limit:c.candleLimit})),step,serverTime)
+            symbol,interval,endTime:serverTime,limit:c.candleLimit})),step,serverTime,mode?gridModeConfig(mode).ingestionGraceMs:undefined)
           candleCache.set(key,bars)
           return bars
         }
         const part=(interval,step)=>quarterly?get(interval,step).catch(error=>error):get(interval,step)
-        const [h,f,q,ticker]=await Promise.all([part(c.filterTimeframe,hour),part(c.trendTimeframe,4*hour),
-          quarterly?get('15m',hour/4).catch(error=>error):null,
-          quarterly?request('/ticker/price?'+new URLSearchParams({symbol})).catch(()=>null):null])
+        const frames=mode?requestFrames(gridModeConfig(mode)):quarterly?['1h','4h','15m']:['1h','4h']
+        const [entries,ticker]=await Promise.all([
+          Promise.all(frames.map(async frame=>[frame,await part(frame,FRAME_MS[frame])])),
+          quarterly?request('/ticker/price?'+new URLSearchParams({symbol})).catch(()=>null):null
+        ])
+        const spotCandles=Object.fromEntries(entries.filter(([,bars])=>Array.isArray(bars)))
+        const {'1h':h,'4h':f,'15m':q}=spotCandles
         const data=Array.isArray(h)&&Array.isArray(f)?analyze(h,f):null
         receive(symbol,{data,at:serverTime,...(quarterly?
           {spotHourly:Array.isArray(h)?h:null,spotFourHour:Array.isArray(f)?f:null,
-            spotQuarterly:Array.isArray(q)?q:null,quarterError:[h,f,q].find(item=>item instanceof Error)?.message,
+            spotQuarterly:q,spotCandles,quarterError:entries.find(([,bars])=>bars instanceof Error)?.[1].message,
             spotQuote:Number(ticker?.price)>0?{price:Number(ticker.price),expiresAt:serverTime+120000}:null}:{})})
       } catch(error){receive(symbol,{error:error.message})}
     }))
   }}
 }
 export function refreshControl({client,visible,paint,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
-  symbols=c.symbols,interval=c.refreshIntervalMs,atBoundary=0}) {
+  symbols=c.symbols,interval=c.refreshIntervalMs,atBoundary=0,grace=c.ingestionGraceMs,loadOptions=()=>({})}) {
   const rows={}, info={busy:false,requested:0,next:0}
-  let active=false,timer,lastFull=0
+  let active=false,timer,lastFull=0,updateRequested=false
   function update(symbol,result) {
     const old=rows[symbol]||{}
     rows[symbol]=result.error?{...old,error:result.error}:result
@@ -80,8 +85,10 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
     cancel(timer)
     if (!active || !visible() || info.busy) return
     const fullAt=lastFull+interval
-    const lastBoundary=atBoundary?Math.floor((now()-c.ingestionGraceMs)/atBoundary)*atBoundary+c.ingestionGraceMs:0
-    const partialAt=atBoundary?(info.requested<lastBoundary?lastBoundary:lastBoundary+atBoundary):Infinity
+    const boundary=typeof atBoundary==='function'?atBoundary():atBoundary
+    const buffer=typeof grace==='function'?grace():grace
+    const lastBoundary=boundary?Math.floor((now()-buffer)/boundary)*boundary+buffer:0
+    const partialAt=boundary?(info.requested<lastBoundary?lastBoundary:lastBoundary+boundary):Infinity
     info.next=Math.max(client.retryAt||0,Math.min(fullAt,partialAt))
     timer=schedule(()=>refresh(lastFull+interval<=now()+1000),Math.max(0,info.next-now()))
     paint(rows,info)
@@ -92,8 +99,12 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
     Object.assign(info,{busy:true,requested:now(),next:0})
     paint(rows,info)
     if(full)lastFull=info.requested
-    try {await client.load(update,{full})} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
-    finally {info.busy=false;paint(rows,info);arm()}
+    try {await client.load(update,{full,...loadOptions()})} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
+    finally {
+      info.busy=false
+      if(updateRequested){updateRequested=false;void refresh(false)}
+      paint(rows,info);arm()
+    }
   }
-  return {refresh:()=>refresh(),activate(on){active=on;arm()}}
+  return {refresh:()=>refresh(),switchMode(){if(info.busy)updateRequested=true;else void refresh(false)},activate(on){active=on;arm()}}
 }

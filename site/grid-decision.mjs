@@ -1,10 +1,12 @@
-import {analyze,ema,GRID_CONFIG as config} from './grid-engine.mjs'
-import {generateAutoPlan,AUTO_PLAN_DEFAULTS as defaults} from './grid-auto-plan.mjs?v=2.3'
-import {quarter,indicators,reversalSignals,reversalRange,structureLevels,REVERSAL_CONFIG as r} from './grid-reversal.mjs?v=2.2'
+import {analyze,direction,ema,GRID_CONFIG as config} from './grid-engine.mjs?v=3.0'
+import {generateAutoPlan,AUTO_PLAN_DEFAULTS as defaults} from './grid-auto-plan.mjs?v=3.0'
+import {indicators,reversalSignals,reversalRange,structureLevels,REVERSAL_CONFIG as r} from './grid-reversal.mjs?v=3.0'
 
 import {buildTrigger} from './grid-plan.mjs?v=2.1'
 import {GRID_SELECTION,selectGridStrategy,reversalPayoff} from './grid-strategy-selector.mjs'
 import {generateTheoreticalGrid} from './grid-theoretical-plan.mjs'
+import {FRAME_MS,gridModeConfig,requiredFrames,frameLabel} from './grid-periods.mjs'
+import {fundingProjection} from './grid-funding.mjs'
 import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 
 const trendActions={BULL_RANGE:'顺势做多网格',BEAR_RANGE:'顺势做空网格',SIDEWAYS:'中性网格'}
@@ -16,8 +18,8 @@ const riskLevels={LOW:'低风险',MEDIUM:'中风险',HIGH:'高风险',EXTREME:'�
 const severeBudgetMultiple=2
 const zone={BULL_RANGE:[.15,.55],BEAR_RANGE:[.45,.85],SIDEWAYS:[.30,.70]}
 const positive=x=>Number.isFinite(x)&&x>0
-const validBars=(bars,step,now)=>Array.isArray(bars)&&bars.length>=config.minClosedCandles&&
-  bars.at(-1).end<now&&bars.at(-1).end>=Math.floor((now-config.ingestionGraceMs)/step)*step-1&&
+const validBars=(bars,step,now,grace)=>Array.isArray(bars)&&bars.length>=config.minClosedCandles&&
+  bars.at(-1).end<now&&bars.at(-1).end>=Math.floor((now-grace)/step)*step-1&&
   bars.every((b,i)=>Number.isSafeInteger(b.end)&&(b.end+1)%step===0&&(!i||b.end===bars[i-1].end+step)&&
     [b.open,b.high,b.low,b.close].every(positive)&&b.low<=Math.min(b.open,b.close)&&b.high>=Math.max(b.open,b.close))
 const safeCheck=(actual,pass)=>actual==null?'UNKNOWN':pass?'PASS':'FAIL'
@@ -35,7 +37,7 @@ function targetReview(candidate,state,price) {
   const boundaryReady=[price,trigger.price??price].every(ref=>ref>p.stops.bottom&&ref<p.stops.top)
   const high=Math.max(p.upper,price), low=Math.min(p.lower,price)
   const stressUnit=Math.max(p.direction!=='SHORT'?high-p.lowStress:0,p.direction!=='LONG'?p.highStress-low:0)+
-    Math.max(p.highStress,price)*2*(p.takerFee+p.slippageRate)
+    Math.max(p.highStress,price)*(2*(p.takerFee+p.slippageRate)+(p.fundingReserve??0))
   const quantity=p.orderQty??p.minimumOrderQty, leverage=p.leverage??p.sizingLeverage
   const sized=positive(quantity)&&positive(leverage)&&risk.passed!=null
   const stressLoss=sized?quantity*p.count*stressUnit:null
@@ -44,22 +46,26 @@ function targetReview(candidate,state,price) {
   return {price,position,inside,trigger,boundaryReady,stressLoss,investment,budgetPass}
 }
 
-export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3',preferences={},targetSymbol,
+export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0',mode:modeId='standard',preferences={},targetSymbol,
   rulesEntry,manualMark}={}) {
   const baseSymbol=row.baseSymbol??'BTCUSDT'
   targetSymbol=TARGET_SYMBOLS.includes(targetSymbol)&&targetSymbol.slice(0,-4)===baseSymbol.slice(0,-4)?targetSymbol:baseSymbol
   const currency=targetSymbol.slice(-4), targetExchange='Binance'
   const asMoney=value=>Number.isFinite(value)?fmt(value)+' '+currency:'—'
-  const hour=quarter*4
+  const mode=gridModeConfig(modeId), short=mode.id==='short'
+  const frames=requiredFrames(mode)
+  const labels=Object.fromEntries(['trend','environment','structure','range'].map(key=>[key,frameLabel(mode[key])]))
+  const labelsFor=text=>typeof text==='string'?text.replace(/4H|1H|15m/g,word=>
+    ({'4H':labels.trend,'1H':labels.environment,'15m':labels.structure})[word]):text
   const current=q=>q?.expiresAt>now&&positive(q.markPrice)
   const alt=row.reference
   const sources=[
-    {name:'Binance 永续',bars:[row.futuresBars1h,row.futuresBars4h,row.futuresBars15m],quote:row.quote,kind:'PERPETUAL'},
-    {name:'OKX 永续',bars:[alt?.hourly,alt?.fourHour,alt?.quarterly],quote:alt,kind:'PERPETUAL'},
-    {name:row.spotSource??'Binance 现货',bars:[row.spotHourly,row.spotFourHour,row.spotQuarterly],kind:'SPOT',
+    {name:'Binance 永续',frames:row.futuresCandles??{'1h':row.futuresBars1h,'4h':row.futuresBars4h,'15m':row.futuresBars15m},quote:row.quote,kind:'PERPETUAL'},
+    {name:'OKX 永续',frames:alt?.candles??{'1h':alt?.hourly,'4h':alt?.fourHour,'15m':alt?.quarterly},quote:alt,kind:'PERPETUAL'},
+    {name:row.spotSource??'Binance 现货',frames:row.spotCandles??{'1h':row.spotHourly,'4h':row.spotFourHour,'15m':row.spotQuarterly},kind:'SPOT',
       quote:{markPrice:row.spotQuote?.price,lastPrice:row.spotQuote?.price,expiresAt:row.spotQuote?.expiresAt}}
   ].map(source=>{
-    const bars=source.bars.map((bar,i)=>validBars(bar,[hour,4*hour,quarter][i],now)?bar:null)
+    const bars=frames.map(frame=>validBars(source.frames[frame],FRAME_MS[frame],now,mode.ingestionGraceMs)?source.frames[frame]:null)
     const live=current(source.quote)
     const close=bars[2]??bars[0]??bars[1]
     const pricePeriod=bars[2]?'15m':bars[0]?'1H':'4H'
@@ -75,7 +81,19 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const futures=source?.name==='Binance 永续'&&source.live&&analyzable
   const spotLive=source?.kind==='SPOT'&&source.live
   const base=h&&f?analyze(h,f):null
-  const s=h&&q?reversalSignals(h,q):null
+  const s=h&&q?reversalSignals(h,q,{ratio:FRAME_MS[mode.environment]/FRAME_MS[mode.structure],
+    window:mode.reversalWindow,expiryMs:mode.reverseHours*FRAME_MS['1h'],atrPeriod:mode.atrPeriod}):null
+  const backgroundBars=mode.background&&source?.frames[mode.background]
+  const bg=validBars(backgroundBars,FRAME_MS['4h'],now,mode.ingestionGraceMs)?
+    [ema(backgroundBars.map(b=>b.close),20),ema(backgroundBars.map(b=>b.close),50)]:null
+  const background=bg?direction(bg[0].at(-1),bg[1].at(-1),bg[0].at(-1)-bg[0].at(-4),bg[1].at(-1)-bg[1].at(-4)):null
+  const moves=short&&q?q.slice(-mode.noiseBars-1).slice(1).map((b,i)=>Math.sign(b.close-q[q.length-mode.noiseBars-1+i].close)).filter(Boolean):[]
+  const noise=moves.length>2?moves.slice(1).filter((move,i)=>move!==moves[i]).length/(moves.length-1):null
+  const noisy=noise!=null&&noise>=mode.noiseThreshold
+  const costPreferences={...preferences,atrPeriod:mode.atrPeriod,rangeLookbacks:mode.lookbacks,
+    targetSpacingATR:mode.targetSpacing,minSpacingATR:mode.minSpacing,maxSpacingATR:mode.maxSpacing,
+    maxGridCount:Math.min(preferences.maxGridCount??mode.maxGridCount,mode.maxGridCount)}
+  if(short)costPreferences.slippageRate=Math.max(preferences.slippageRate??0,mode.slippageFloor)
   const rules=rulesEntry?.rules??(!rulesEntry&&targetSymbol===baseSymbol?row.exchangeRules:null)
   const rulesSource=rulesEntry?.source??(rules?'币安永续 API':'币安永续规格待核验')
   const manual=manualMark?.symbol===targetSymbol&&manualMark.expiresAt>now&&positive(manualMark.price)
@@ -84,12 +102,11 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const targetPriceSource=manual?'手填币安标记价':targetPrice?'币安实时标记价':'币安标记价待核验'
   const directlyComparable=futures&&targetSymbol===baseSymbol&&!manual
   const priceDiff=targetPrice!=null&&positive(price)?(targetPrice-price)/price:null
-  const trend=base?.checks.find(([name,,,pass])=>name==='4H 多头'&&pass)?'BULL':
-    base?.checks.find(([name,,,pass])=>name==='4H 空头'&&pass)?'BEAR':base?'FLAT':null
+  const trend=base?.direction??(base?'FLAT':null)
   const state=base?.state==='STRONG_TREND'?({BULL:'STRONG_BULL',BEAR:'STRONG_BEAR',FLAT:'WAIT'})[trend]:
     base?.state==='TREND_INVALID'?'WAIT':base?.state
-  const hourly=s?.hourly??(h?.length?indicators(h).at(-1):null)
-  const fourHour=f?.length?indicators(f).at(-1):null
+  const hourly=s?.hourly??(h?.length?indicators(h,mode.atrPeriod).at(-1):null)
+  const fourHour=f?.length?indicators(f,mode.atrPeriod).at(-1):null
   const signal=variant==='A'?null:s?.event
   const obs=s?.observation
   const rev=signal?.confirmed?reversalRange(s):null
@@ -103,20 +120,27 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
         .every(v=>signal.side*v>0)
     })()
   const d=signal?.side===1?'BULL_RANGE':'BEAR_RANGE'
-  const inputs={targetRules:rules,currency,marketData:{kind:source?.kind??'SPOT',
-    hourly:h,fourHour:f,markPrice:price,lastPrice:lastPrice??price},locationFilter:variant!=='A'}
-  const levels4h=f?.length?structureLevels(f):null
+  const rangeBars=short?h:f
+  const fundingQuote=current(officialTarget)&&Number.isFinite(officialTarget.funding)?officialTarget:source?.live?source.quote:null
+  const fundingSource=fundingQuote===officialTarget?'币安目标永续':source?.name
+  const trendFunding=short?fundingProjection(fundingQuote,fundingSource,now,mode.trendReviewHours,mode.fundingIntervalHours):null
+  const inverseFunding=short?fundingProjection(fundingQuote,fundingSource,now,mode.reverseHours,mode.fundingIntervalHours):null
+  const inputs={targetRules:rules,currency,labels,structureLevels:short?s?.quarterLevels:null,
+    stopAtr:short&&positive(s?.quarterly?.atr)?s.quarterly.atr:null,
+    fundingReserve:trendFunding?.reserve??0,marketData:{kind:source?.kind??'SPOT',
+      hourly:h,fourHour:f,range:rangeBars,markPrice:price,lastPrice:lastPrice??price},locationFilter:variant!=='A'}
+  const levels4h=rangeBars?.length?structureLevels(rangeBars):null
   const confirmedRange=trend==='FLAT'&&state==='WAIT'&&base.metrics.history.at(-1)<config.adxRange&&
     Math.abs(base.metrics.slope)<=config.flatThresholdPct&&levels4h?.support<price&&price<levels4h?.resistance
   const trendState=confirmedRange?'SIDEWAYS':state
-  const trendReference=generateAutoPlan({...inputs,state:trendState,preferences})
+  const trendReference=generateAutoPlan({...inputs,state:trendState,preferences:costPreferences})
   const trendBounds=trendReference.recommendation
-  const original={...defaults,...preferences}
-  const reverseConfig={...preferences,capital:original.capital*r.capitalFraction,maxLossPct:original.maxLossPct*r.lossFraction/r.capitalFraction,
-    maxLeverage:Math.min(r.maxLeverage,original.maxLeverage),minGridCount:r.minCount,maxGridCount:r.maxCount,
+  const original={...defaults,...costPreferences}
+  const reverseConfig={...costPreferences,capital:original.capital*r.capitalFraction,maxLossPct:original.maxLossPct*r.lossFraction/r.capitalFraction,
+    maxLeverage:Math.min(r.maxLeverage,original.maxLeverage),minGridCount:r.minCount,maxGridCount:mode.reverseMaxCount,
     minRangeATR:0,maxRangeATR:Infinity,stopBufferATR:r.stopATR,
     targetSpacingATR:r.targetSpacing,minSpacingATR:r.minSpacing,maxSpacingATR:r.maxSpacing}
-  const reversalReference=rev&&generateAutoPlan({...inputs,state:d,reversal:rev,preferences:reverseConfig})
+  const reversalReference=rev&&generateAutoPlan({...inputs,state:d,reversal:short?{...rev,atr:hourly?.atr??rev.atr}:rev,fundingReserve:inverseFunding?.reserve??0,preferences:reverseConfig})
   const trendZone=zone[trendState]
   const pos=trendBounds?.position
   const chasing=trendState==='BEAR_RANGE'&&pos<=GRID_SELECTION.rangeBottom?'追空':trendState==='BULL_RANGE'&&pos>=GRID_SELECTION.rangeTop?'追涨':null
@@ -181,7 +205,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
     reversalPlan.priceReady&&reversalReference?.recommendation?.ready),
     exitStatus:activeExit?'ENDED':activeReversal?'MONITOR':'NOT_ACTIVE',
     space, targetSpace,spaceOK,reason:reversalReason,direction:signal?(signal.side===1?'LONG':'SHORT'):null,
-    invalidation:'阶段极值或15m突破位失守、到达止盈止损、4H方向转换或12小时到期后重算。'})
+    invalidation:'阶段极值或15m突破位失守、到达止盈止损、4H方向转换或'+mode.reverseHours+'小时到期后重算。'})
 
   const selection=selectGridStrategy({marketState:state,trendPlan,
     reversalPlan:{...reversalPlan,reference:activeExit||!marketSpaceOK||!matchingTrend||!edgeReady?null:reversalPlan.reference},
@@ -189,9 +213,9 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const fallbackState=trend==='BULL'?'BULL_RANGE':trend==='BEAR'?'BEAR_RANGE':'SIDEWAYS'
   const selected=selection.main==='reversal'?reversalPlan:selection.main==='trend'?trendPlan:null
   const normal=analyzable&&selected?.reference
-  const relaxed=valid&&!normal&&analyzable?generateAutoPlan({...inputs,state:fallbackState,preferences,riskReference:true}):null
+  const relaxed=valid&&!normal&&analyzable?generateAutoPlan({...inputs,state:fallbackState,preferences:costPreferences,riskReference:true}):null
   const theory=valid&&!normal&&!relaxed?.recommendation?
-    generateTheoreticalGrid({...inputs,state:fallbackState,quarterly:q,levels:levels4h,preferences}):null
+    generateTheoreticalGrid({...inputs,state:fallbackState,quarterly:q,levels:levels4h,preferences:costPreferences}):null
   const fallback=relaxed?.recommendation?relaxed:theory
   const candidate=valid?(normal||fallback):null
   const chosen=normal?selected:toCheck(fallback,fallbackState)
@@ -206,13 +230,17 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const recheckFailed=!!(review&&!directlyComparable&&(!review.inside||
     !review.boundaryReady||review.budgetPass===false||useReversal&&!spaceOK))
   const riskFailed=chosen.riskPassed===false
-  const ready=!fallbackUsed&&selection.entryStatus==='READY'&&!riskFailed&&!recheckFailed&&!latestShock
-  const planTier=!candidate?null:theory?'THEORETICAL':ready&&directlyComparable&&verifiedRules?'STANDARD':'RISK_REFERENCE'
+  const ready=!fallbackUsed&&selection.entryStatus==='READY'&&!riskFailed&&!recheckFailed&&!latestShock&&!noisy
+  const funding=useReversal?inverseFunding:trendFunding
+  const fundingKnown=!short||funding?.rate!=null
+  const planTier=!candidate?null:theory?'THEORETICAL':ready&&directlyComparable&&verifiedRules&&fundingKnown?'STANDARD':'RISK_REFERENCE'
   const extremeBudget=!!risk&&((review?.investment??risk.investment)>risk.capital*severeBudgetMultiple||
     (review?.stressLoss??risk.stressLoss)>risk.budget*severeBudgetMultiple)
+  const backgroundConflict=short&&background&&background!=='FLAT'&&
+    (rec?.direction==='LONG'&&background==='BEAR'||rec?.direction==='SHORT'&&background==='BULL')
   const riskLevel=!valid?null:strong||sustained||extremeBudget||rulesEntry?.unavailable?'EXTREME':
-    latestShock||riskFailed||recheckFailed||fallbackUsed||!analyzable||selection.entryStatus==='WAIT_PRICE'?'HIGH':
-      planTier==='STANDARD'?'LOW':'MEDIUM'
+    noisy||latestShock||riskFailed||recheckFailed||fallbackUsed||!analyzable||selection.entryStatus==='WAIT_PRICE'?'HIGH':
+      planTier==='STANDARD'&&!backgroundConflict?'LOW':'MEDIUM'
   const riskRating=riskLevel?riskLevels[riskLevel]:'待核验'
   let action=pause, disposition='暂不启动', next=finalDecision.reason
   if(!valid) {
@@ -224,7 +252,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
       '，到价后核对4H方向、完整15m结构及资金风险。'
   } else if(ready) {
     action=useReversal?(signal.side===1?'逆势反弹做多网格':'逆势回落做空网格'):trendActions[trendState]
-    disposition=directlyComparable?'立即启动候选 · 待账户复核':'币安网格参考参数'
+    disposition=directlyComparable&&fundingKnown?'立即启动候选 · 待账户复核':'币安网格参考参数'
     next='在币安复核 '+targetSymbol+' 的可用资金、最低投入和强平距离。'
   } else if(finalDecision.priority==='P3'&&finalDecision.entryStatus==='WAIT_PRICE') {
     action=trendWait;disposition='暂不启动 · 等待触发'
@@ -248,10 +276,13 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   }
   if(valid&&candidate)next+=' '+(chosen.invalidation??'区间被突破或源行情变化时刷新重算。')
   if(valid&&useReversal&&activeReversal)
-    next+=' 逆势观察截止 '+new Date(signal.confirmed.at+r.expiryMs+8*3600000).toISOString().slice(0,16).replace('T',' ')+'（北京时间）。'
+    next+=' 逆势观察截止 '+new Date(signal.confirmed.at+mode.reverseHours*FRAME_MS['1h']+8*3600000).toISOString().slice(0,16).replace('T',' ')+'（北京时间）。'
   if(valid)next+=' 请人工确认该标的已有网格，避免重复投入或反向敞口。'
   if(valid&&latestShock&&!sustained&&!ready)next+=' 当前出现'+(latestShock.side===1?'快速下跌':'快速上涨')+'，等待下一根完整15m K线确认。'
   if(valid&&riskLevel==='EXTREME'&&extremeBudget)next+=' 估算投入或压力损失超过预算的两倍。'
+  if(valid&&noisy)next+=' 结构周期涨跌方向交替过多，等待噪声回落。'
+  if(valid&&backgroundConflict)next+=' 4H方向与当前方案相反，额外观察背景风险。'
+  if(valid&&short)next+=' 已运行的网格须人工复核，刷新只更新参考参数。'
   const ended=fourHourReversed&&signal?{...signal,endedAt:f.at(-1).end,invalidatedAt:f.at(-1).end,confirmedAt:signal.confirmed.at,endReason:'TREND_CHANGED'}:s?.completed
   const regime=({BULL_RANGE:'震荡偏多',BEAR_RANGE:'震荡偏空',SIDEWAYS:'横盘震荡',STRONG_BULL:'强势上涨',
     STRONG_BEAR:'强势下跌',WAIT:'等待确认'})[state]??'待核验'
@@ -316,7 +347,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const executionStatus=!valid?'DATA_UNVERIFIED':rulesEntry?.unavailable?'TARGET_UNAVAILABLE':
     marketRisk.reason?'SAFETY_PAUSED':!rec?'NOT_SUITABLE':
     recheckFailed?'REASSESS_REQUIRED':riskFailed?'RISK_FAILED':!verifiedRules?'RULES_UNVERIFIED':
-    fallbackUsed?'REFERENCE_ONLY':!ready?'WAIT_PRICE':!directlyComparable?'REFERENCE_ONLY':'ACCOUNT_REVIEW'
+    fallbackUsed||!fundingKnown?'REFERENCE_ONLY':!ready?'WAIT_PRICE':!directlyComparable?'REFERENCE_ONLY':'ACCOUNT_REVIEW'
   const plannedTrigger=rec&&!ready&&candidate.executionSettings.trigger.mode==='IMMEDIATE'?
     buildTrigger({state:chosenState,markPrice:targetPrice??price,lower:rec.lower,upper:rec.upper,
       tickSize:rec.tickSize,theoretical:rec.theoretical,launchStatus:'WAIT_PRICE',dataValid:true}):
@@ -325,10 +356,24 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V2.3
   const startupAdvice=executionStatus==='ACCOUNT_REVIEW'?'价格与预算通过，确认币安账户后再考虑启动':'不建议立即启动'
   const referencePlan=valid&&rec?{...candidate,executionSettings:{...candidate.executionSettings,
     trigger:{...plannedTrigger,executable:false}}}:null
-  return {action,disposition,next,regime,marketSource,targetExchange,targetSymbol,rulesSource,strategyStatus,
+  if(short){
+    checklist[0][1].push(check('4H趋势背景',background?'PASS':'UNKNOWN',
+      ({BULL:'偏多',BEAR:'偏空',FLAT:'中性'})[background]??'待核验','仅提示较高周期方向','参与风险观察','不作为普通候选的否决条件'))
+    checklist[0][1].push(check('结构噪声',safeCheck(noise,!noisy),pct(noise),'< '+pct(mode.noiseThreshold),
+      '相邻非零涨跌方向反复切换','过高时保留参数并暂缓启动'))
+    checklist[2][1].push(check('资金费估算',funding?.rate!=null?'PASS':'UNKNOWN',
+      funding?.rate!=null?pct(funding.rate)+' × '+funding.periods+'期':'待核验','核对目标合约和下一结算时间',
+      funding?.source??'资金费未纳入已知压力损失','缺失时保持参考级别'))
+  }
+  const runtime=useReversal?'最长 '+mode.reverseHours+' 小时':mode.trendReviewHours?
+    mode.trendReviewHours+' 小时后重新评估':'按趋势持续复核'
+  return {action:labelsFor(action),disposition,next:labelsFor(next),mode,labels,background,noise,funding,runtime,riskRewardTarget:original.riskRewardTarget,regime,marketSource,targetExchange,targetSymbol,rulesSource,strategyStatus,
     entryStatus:finalDecision.entryStatus,executionStatus,finalDecision,planTier,riskLevel,riskRating,startupAdvice,marketRisk,trendPlan,reversalPlan,referencePlan,ended,
     targetPrice,targetPriceSource,priceDiff,review,currency,price,trend,shock,over,position:pos,chasing,rangeHint,
-    checklist,variant,signal,activeExit,observation:obs,minReversalPayoff:GRID_SELECTION.minReversalPayoff,
+    checklist:checklist.map(([title,items])=>[title,items.map(item=>
+      item.name==='4H趋势背景'||item.name==='结构噪声'||item.name==='资金费估算'?item:
+        Object.fromEntries(Object.entries(item).map(([key,value])=>[key,labelsFor(value)])))]),
+    variant,signal,activeExit,observation:obs,minReversalPayoff:GRID_SELECTION.minReversalPayoff,
     spotLive,
     levels4h,quarterLevels:s?.quarterLevels,
     hourlyMove:hourly?.move!=null?hourly.move/(hourly.close-hourly.move):undefined,strategy:useReversal?'逆势':'顺势',plan:referencePlan,base,hourly,fourHour,quarterly:s?.quarterly}

@@ -1,4 +1,4 @@
-import {AUTO_PLAN_DEFAULTS} from './grid-auto-plan.mjs?v=2.3'
+import {AUTO_PLAN_DEFAULTS} from './grid-auto-plan.mjs?v=3.0'
 import {atr14,buildTrigger,directions} from './grid-plan.mjs?v=2.1'
 import {positive,priceStops,roundToTick} from './grid-risk.mjs?v=2.1'
 
@@ -6,7 +6,7 @@ const config=Object.freeze({lookback:24,minimumGrids:4,maximumGrids:30,marginPre
 const zones={LONG:[.15,.55],SHORT:[.45,.85],NEUTRAL:[.30,.70]}
 const defaults=AUTO_PLAN_DEFAULTS
 
-export function generateTheoreticalGrid({state,marketData,levels,quarterly,targetRules,currency,preferences={}}) {
+export function generateTheoreticalGrid({state,marketData,levels,quarterly,targetRules,currency,preferences={},structureLevels,stopAtr,fundingReserve=0,labels={environment:'1H',range:'4H'}}) {
   const {markPrice:price,hourly,kind}=marketData
   if(!positive(price))return null
   const c={...defaults,...preferences}
@@ -37,7 +37,7 @@ export function generateTheoreticalGrid({state,marketData,levels,quarterly,targe
   const targetSpacing=Math.max(volatility*c.targetSpacingATR,stableSpacing,withTick?tick:0)
   let best
   for(const gridMode of ['GEOMETRIC','ARITHMETIC']){
-    for(let count=config.minimumGrids;count<=config.maximumGrids;count++){
+    for(let count=config.minimumGrids;count<=Math.min(config.maximumGrids,c.maxGridCount);count++){
       const levels=Array.from({length:count+1},(_,i)=>round(gridMode==='GEOMETRIC'?
         lower*(upper/lower)**(i/count):lower+width*i/count))
       const gaps=levels.slice(1).map((v,i)=>v-levels[i])
@@ -53,19 +53,21 @@ export function generateTheoreticalGrid({state,marketData,levels,quarterly,targe
   const trigger=buildTrigger({state,markPrice:price,lower,upper,tickSize,theoretical:!withTick,
     launchStatus:'WAIT_PRICE',dataValid:true})
   // Clamp the additional lower-side cushion so the stop stays positive even in extreme samples.
-  const stopVolatility=Math.min(volatility,lower/2)
+  const stopVolatility=Math.min(stopAtr??volatility,lower/2)
   const stops=priceStops({lower,upper,atr:stopVolatility,tickSize,reference:price,trigger:trigger.price,
     direction,buffer:c.stopBufferATR,theoretical:!withTick})
-  if(withTick&&stops.bottom<tick){
-    stops.bottom=tick
-    if(direction==='LONG')stops.fields[1][1]=tick
-    else if(direction==='SHORT')stops.fields[0][1]=tick
-    else stops.fields[1][1]=tick
-  }
+  if(positive(structureLevels?.support)&&structureLevels.support<lower)
+    stops.bottom=Math.min(stops.bottom,round(structureLevels.support,'down'))
+  if(positive(structureLevels?.resistance)&&structureLevels.resistance>upper)
+    stops.top=Math.max(stops.top,round(structureLevels.resistance,'up'))
+  if(withTick&&stops.bottom<tick)stops.bottom=tick
+  stops.fields=direction==='LONG'?[['止盈',stops.top],['止损',stops.bottom]]:
+    direction==='SHORT'?[['止盈',stops.bottom],['止损',stops.top]]:
+      [['上方终止价',stops.top],['下方终止价',stops.bottom]]
   if(!(trigger.enabled&&positive(stops.bottom)&&stops.bottom<lower&&stops.top>upper))return null
   const lowStress=Math.max(0,stops.bottom-volatility), highStress=stops.top+volatility
   const stressPerCoin=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+
-    highStress*2*(takerFee+c.slippageRate)
+    highStress*(2*(takerFee+c.slippageRate)+fundingReserve)
   const capital=c.capital, budget=capital*c.maxLossPct/100
   const sizingLeverage=Math.min(3,Math.floor(c.preferredLeverage),Math.floor(c.maxLeverage))
   const minQty=targetRules?.minQty,minNotional=targetRules?.minNotional
@@ -79,7 +81,7 @@ export function generateTheoreticalGrid({state,marketData,levels,quarterly,targe
     minimumInvestment>capital?'理论方案最低投入高于当前实验本金':null,
     stressLoss>budget?'按最小订单估算的压力损失超出风险预算':null
   ].filter(Boolean)
-  const source=(low!=null||high!=null?'近期1H高低点及已确认4H支撑压力':'当前价格')+
+  const source=(low!=null||high!=null?'近期'+labels.environment+'高低点及已确认'+labels.range+'支撑压力':'当前价格')+
     (low==null||high==null?(positive(atr)?' · 缺失边界由ATR推算':' · 零波动时使用成本与有效价格步长估算'):'')
 
   return {marketSuitable:false,validRange:true,dataStatus:kind==='PERPETUAL'?'FUTURES':'SPOT_REFERENCE',
@@ -88,7 +90,7 @@ export function generateTheoreticalGrid({state,marketData,levels,quarterly,targe
       position:(price-lower)/width,stops,lowStress,highStress,tickSize,theoretical:!withTick,currency,minQty,minNotional,
       // Theory models the verified minimum exposure for risk; it does not size a trade.
       orderQty:null,minimumOrderQty:estimated?minimum:null,leverage:null,sizingLeverage:estimated?sizingLeverage:null,
-      takerFee,slippageRate:c.slippageRate},
+      takerFee,slippageRate:c.slippageRate,fundingReserve},
     executionSettings:{trigger,variants:{PRICE:{unit:currency,fields:stops.fields}}},
-    riskEstimate:{passed,capital,budget,investment:minimumInvestment,minimumInvestment,stressLoss,failures}}
+    riskEstimate:{passed,capital,budget,investment:minimumInvestment,minimumInvestment,stressLoss,fundingCost:estimated?minimum*count*highStress*fundingReserve:null,failures}}
 }

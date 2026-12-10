@@ -8,9 +8,9 @@ export const REVERSAL_CONFIG=Object.freeze({
 })
 const c=REVERSAL_CONFIG
 
-export function indicators(bars) {
+export function indicators(bars,period=14) {
   const moves=bars.map((b,i)=>i?b.close-bars[i-1].close:null)
-  const wilder=values=>smooth(values,14,1/14)
+  const wilder=values=>smooth(values,period,1/period)
   const gains=wilder(moves.map(m=>m==null?null:Math.max(0,m)))
   const losses=wilder(moves.map(m=>m==null?null:Math.max(0,-m)))
   const atr=wilder(bars.map((b,i)=>i?Math.max(b.high-b.low,
@@ -33,20 +33,20 @@ function pivots(bars,index,field,sign) {
   return result
 }
 
-export function reversalSignals(hourly,quarterly) {
-  const h=indicators(hourly), q=indicators(quarterly)
+export function reversalSignals(hourly,quarterly,{ratio=4,window=c.window,expiryMs=c.expiryMs,atrPeriod=14}={}) {
+  const h=indicators(hourly,atrPeriod), q=indicators(quarterly,atrPeriod)
   let event, observation, completed, latestShock=null, hourIndex=-1, priorHour=-1
   const finish=(active,endedAt,code)=>({...active,endedAt,invalidatedAt:code==='TARGET'||code==='TIME'||
     code==='OBSERVATION_EXPIRED'?null:endedAt,endReason:code,confirmedAt:active.confirmed?.at??null})
-  for(let i=Math.max(4,q.length-2*c.window-50);i<q.length;i++) {
+  for(let i=Math.max(ratio+1,q.length-2*window-50);i<q.length;i++) {
     const bar=q[i], prev=q[i-1]
     const previousHour=hourIndex
     while(h[hourIndex+1]?.end<=bar.end)hourIndex++
-    while(h[priorHour+1]?.end<=q[i-4].end)priorHour++
+    while(h[priorHour+1]?.end<=q[i-ratio].end)priorHour++
     const currentHour=h[hourIndex]
     if(!currentHour)continue
     const hMove=hourIndex!==previousHour&&h[hourIndex-1]?.atr>0?currentHour.move/h[hourIndex-1].atr:0
-    const qMove=h[priorHour]?.atr>0?(bar.close-q[i-4].close)/h[priorHour].atr:0
+    const qMove=h[priorHour]?.atr>0?(bar.close-q[i-ratio].close)/h[priorHour].atr:0
     const normalized=Math.abs(hMove)>=Math.abs(qMove)?hMove:qMove
     const prior=h[hourIndex-1]
     const oversold=currentHour.rsi!=null&&currentHour.rsi<=c.lowRSI||currentHour.lower!=null&&currentHour.low<=currentHour.lower
@@ -59,14 +59,14 @@ export function reversalSignals(hourly,quarterly) {
     const auxiliary=hourIndex!==previousHour&&oversold!==overbought?
       (oversold&&!wasOversold?1:overbought&&!wasOverbought?-1:0):0
     const side=shock?-Math.sign(normalized):auxiliary
-    if(event&&i-event.i>=c.window&&!event.confirmed) {
+    if(event&&i-event.i>=window&&!event.confirmed) {
       completed=finish(event,bar.end,'OBSERVATION_EXPIRED')
       event=null
     }
     if(side&&(shock||!event)) {
       const sameObservation=event?.side===side&&!event.confirmed
       if(event&&!sameObservation)completed=finish(event,bar.end,'NEW_SHOCK')
-      const start=i-3
+      const start=i-ratio+1
       const field=side===1?'low':'high'
       let extremeIndex=i
       for(let k=Math.max(0,start);k<i;k++)if(side*q[k][field]<side*q[extremeIndex][field])extremeIndex=k
@@ -102,9 +102,9 @@ export function reversalSignals(hourly,quarterly) {
       .filter(x=>Number.isFinite(x)&&s*(x-bar.close)>0).sort((a,b)=>s*(a-b))[0]
     if(!event.confirmed&&broken&&s*(prev.close-level)<=0&&(bandPass||rsiPass||higher||easing))
       event.confirmed={at:bar.end,level,atr:bar.atr,bandPass,rsiPass,higher,easing,target}
-    if(event.confirmed&&(bar.end-event.confirmed.at>=c.expiryMs||s*(bar.close-event.confirmed.level)<0||
+    if(event.confirmed&&(bar.end-event.confirmed.at>=expiryMs||s*(bar.close-event.confirmed.level)<0||
         s*(bar[boundary]-event.confirmed.target)>=0)) {
-      completed=finish(event,bar.end,bar.end-event.confirmed.at>=c.expiryMs?'TIME':
+      completed=finish(event,bar.end,bar.end-event.confirmed.at>=expiryMs?'TIME':
         s*(bar[boundary]-event.confirmed.target)>=0?'TARGET':'BREAKOUT_INVALIDATED')
       event=null
       continue

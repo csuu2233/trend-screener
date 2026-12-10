@@ -3,11 +3,15 @@ import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {gridDecision as v3} from '../site/grid-decision.mjs'
 import {analyze} from '../site/grid-engine.mjs'
 import {roundToTick} from '../site/grid-risk.mjs'
 import {quarter} from '../site/grid-reversal.mjs'
 
 const directory=process.argv[2]
+const modeReplay=process.argv.includes('--modes')
+const step=modeReplay?300000:quarter
+const interval=modeReplay?'5m':'15m'
 if(!directory)throw Error('用法：node scripts/grid-backtest.mjs <币安月度ZIP目录>')
 const start=Date.parse('2026-10-01T00:00:00Z'), split=Date.parse('2026-10-16T00:00:00Z')
 const end=Date.parse('2026-11-01T00:00:00Z')
@@ -21,9 +25,10 @@ async function releasedModule(ref,module) {
   execFileSync('tar',['-xf','-','-C',directory],{input:archive})
   return import(pathToFileURL(join(directory,module)))
 }
-const {gridDecision}=await releasedModule('e3ea991','site/grid-decision.mjs')
-const v21=await releasedModule('11c92a4','site/grid-decision.mjs')
-const v1=await releasedModule('ce073b3','site/grid-auto-plan.mjs')
+const v22=modeReplay?null:await releasedModule('e3ea991','site/grid-decision.mjs')
+const gridDecision=v22?.gridDecision
+const v21=modeReplay?null:await releasedModule('11c92a4','site/grid-decision.mjs')
+const v1=modeReplay?null:await releasedModule('ce073b3','site/grid-auto-plan.mjs')
 function decide(version,row,now) {
   if(version==='V2.2')return gridDecision(row,{now})
   if(version==='V2.1')return v21.gridDecision(row,{now})
@@ -44,20 +49,20 @@ const rules={
 }
 
 function read(kind,symbol,dates) {
-  const bars=dates.flatMap(date=>execFileSync('unzip',['-p',join(directory,kind+'-'+symbol+'-15m-'+date+'.zip')],
+  const bars=dates.flatMap(date=>execFileSync('unzip',['-p',join(directory,kind+'-'+symbol+'-'+interval+'-'+date+'.zip')],
     {encoding:'utf8'}).trim().split('\n').filter(line=>/^\d/.test(line)).map(line=>{
     const [start,open,high,low,close,,end]=line.split(',').map(Number)
     return {start,open,high,low,close,end}
   }))
-  if(!bars.length||bars.some((b,i)=>b.end!==b.start+quarter-1||i&&b.start!==bars[i-1].start+quarter||
+  if(!bars.length||bars.some((b,i)=>b.end!==b.start+step-1||i&&b.start!==bars[i-1].start+step||
     ![b.open,b.high,b.low,b.close].every(x=>Number.isFinite(x)&&x>0)))throw Error('无效或不连续的行情 '+kind+' '+symbol)
   return bars
 }
-function aggregate(data,step) {
+function aggregate(data,count) {
   const out=[]
-  for(let i=0;i+step<=data.length;i+=step) {
-    const first=data[i], last=data[i+step-1], bars=data.slice(i,i+step)
-    if(first.start%(step*quarter))throw Error('高周期边界未对齐')
+  for(let i=0;i+count<=data.length;i+=count) {
+    const first=data[i], last=data[i+count-1], bars=data.slice(i,i+count)
+    if(first.start%(count*step))throw Error('高周期边界未对齐')
     out.push({open:first.open,high:Math.max(...bars.map(b=>b.high)),low:Math.min(...bars.map(b=>b.low)),
       close:last.close,end:last.end})
   }
@@ -70,7 +75,7 @@ function openGrid(decision,bar,tick) {
   const cells=levels.slice(1).map((hi,i)=>({lo:levels[i],hi,entry:null,
     side:r.direction==='LONG'?1:r.direction==='SHORT'?-1:hi<=decision.price?1:levels[i]>=decision.price?-1:0}))
   return {r,cells,side:decision.strategy,time:bar.end,regime:decision.regime,
-    signal:decision.strategy==='逆势'?decision.signal?.confirmed?.at:null,cash:0,fees:0,slippage:0,low:0,peak:0,drawdown:0}
+    signal:decision.strategy==='逆势'?decision.signal?.confirmed?.at:null,cash:0,fees:0,slippage:0,fundingPaid:0,makerFills:0,low:0,peak:0,drawdown:0}
 }
 const mark=(grid,price)=>grid.cash+grid.cells.reduce((sum,cell)=>
   sum+(cell.entry!==null?(price-cell.entry)*cell.side*grid.r.orderQty:0),0)
@@ -83,6 +88,7 @@ function observe(grid,price) {
 function fill(grid,cell,price,opening,maker) {
   const {orderQty,makerFee,takerFee,slippageRate}=grid.r
   const fee=price*orderQty*(maker?makerFee:takerFee), slip=price*orderQty*slippageRate
+  if(maker)grid.makerFills++
   grid.fees+=fee
   grid.slippage+=slip
   grid.cash-=fee+slip
@@ -132,7 +138,7 @@ function metrics(trades,periodHours,warningMisses) {
     peak=Math.max(peak,balance+t.peak)
     balance+=t.cash
   }
-  return {starts:trades.length,warningMisses,
+  return {starts:trades.length,warningMisses,makerFills:sum(trades,'makerFills'),fundingPaid:sum(trades,'fundingPaid'),
     avgHours:trades.length?sum(trades,'hours')/trades.length:null,
     capitalUse:trades.reduce((total,t)=>total+t.hours*t.r.investment,0)/(300*periodHours),reversal:trades.filter(t=>t.side==='逆势').length,net:balance,maxDrawdown,
     stopRate:trades.length?trades.filter(t=>t.reason==='STOP').length/trades.length:null,
@@ -181,9 +187,84 @@ function simulate(symbol,variant,periodStart,periodEnd,source) {
   }
   return metrics(trades,(periodEnd-periodStart)/3600000,warningMisses)
 }
+function fundingHistory(symbol) {
+  return execFileSync('unzip',['-p',join(directory,'fundingRate-'+symbol+'-fundingRate-2026-10.zip')],{encoding:'utf8'})
+    .trim().split('\n').slice(1).map(line=>{
+      const [ts,hours,rate]=line.split(',').map(Number)
+      if(![ts,hours,rate].every(Number.isFinite)||hours<=0)throw Error('Invalid funding archive')
+      return {ts,rate,interval:hours*3600000}
+    })
+}
+
+function compareModes(symbol,mode,source) {
+  const {bars,marks,h,f,q,funding}=source, trades=[]
+  const series={'15m':q,'1h':h,'4h':f}
+  const ends=Object.fromEntries(Object.keys(series).map(frame=>[frame,0]))
+  const boundary=mode==='short'?step:quarter
+  let fundingIndex=0,running
+  for(const m of marks) {
+    if(m.end<split||m.end>=end)continue
+    const i=(m.start-bars[0].start)/step,bar=bars[i]
+    if(!bar||bar.end!==m.end)throw Error('Mark and trade feeds are not aligned')
+    while(funding[fundingIndex]?.ts<=m.end) {
+      const row=funding[fundingIndex++]
+      if(running&&row.ts>=m.start) {
+        const units=running.cells.reduce((sum,cell)=>sum+(cell.entry==null?0:cell.side*running.r.orderQty),0)
+        const charge=units*m.open*row.rate
+        running.cash-=charge
+        running.fundingPaid+=charge
+        observe(running,bar.open)
+      }
+    }
+    let decision
+    if((m.end+1)%boundary===0&&(!running||running.signal||
+        mode==='short'&&m.end-running.reviewedAt>=12*3600000||mode==='standard')) {
+      const last=funding[fundingIndex-1]
+      for(const [frame,items] of Object.entries(series))while(items[ends[frame]]?.end<=bar.end)ends[frame]++
+      const futuresCandles={...Object.fromEntries(Object.entries(series).map(([frame,items])=>
+        [frame,items.slice(Math.max(0,ends[frame]-300),ends[frame])])), '5m':bars.slice(i-299,i+1)}
+      const quote={markPrice:m.close,lastPrice:bar.close,expiresAt:m.end+120000,
+        funding:last?.rate,nextFundingAt:last?.ts+last?.interval,fundingInterval:last?.interval}
+      decision=v3({baseSymbol:symbol,futuresCandles,quote,exchangeRules:rules[symbol]},{now:m.end+1,mode})
+    }
+    if(!running) {
+      if(decision?.executionStatus==='ACCOUNT_REVIEW'&&m.end+step<end) {
+        running=openGrid(decision,bar,rules[symbol].tickSize)
+        running.reviewedAt=m.end
+      }
+      continue
+    }
+    const {r}=running
+    const stop=r.direction!=='SHORT'&&m.low<=r.stops.bottom||r.direction!=='LONG'&&m.high>=r.stops.top
+    const take=r.direction==='LONG'&&m.high>=r.stops.top||r.direction==='SHORT'&&m.low<=r.stops.bottom
+    const forcedReview=mode==='short'&&running.signal&&m.end-running.time>=4*3600000
+    const reverseExit=running.signal&&decision&&(decision.signal?.confirmed?.at!==running.signal||decision.activeExit)
+    const trendExit=!running.signal&&decision&&(decision.regime!==running.regime||
+      mode==='short'&&(decision.marketRisk.reason||decision.trendPlan.direction!==r.direction))
+    if(decision&&mode==='short'&&!running.signal)running.reviewedAt=m.end
+    const before=running
+    running=barFills(running,bar)
+    if(stop||take||reverseExit||forcedReview||trendExit||m.end+step>=end) {
+      const close=r.direction==='LONG'?Math.min(bar.close,stop?r.stops.bottom:take?r.stops.top:bar.close):
+        r.direction==='SHORT'?Math.max(bar.close,stop?r.stops.top:take?r.stops.bottom:bar.close):bar.close
+      const ended=settle(running,close,stop?'STOP':take?'TP':'REVIEW')
+      const adverse=stop?settle(path({...before,cells:before.cells.map(cell=>({...cell}))},
+        [bar.open,close]),close,'STOP'):null
+      trades.push({...adverse&&adverse.cash<ended.cash?adverse:ended,hours:(m.end-running.time)/3600000})
+      running=null
+    }
+  }
+  return metrics(trades,(end-split)/3600000,0)
+}
+
 for(const symbol of Object.keys(rules)) {
   const bars=read('klines',symbol,months), marks=read('markPriceKlines',symbol,['2026-10'])
-  const source={bars,marks,h:aggregate(bars,4),f:aggregate(bars,16)}
+  const source={bars,marks,h:aggregate(bars,3600000/step),f:aggregate(bars,14400000/step)}
+  if(modeReplay) {
+    Object.assign(source,{q:aggregate(bars,quarter/step),funding:fundingHistory(symbol)})
+    for(const mode of ['standard','short'])console.log(JSON.stringify({symbol,mode,...compareModes(symbol,mode,source)}))
+    continue
+  }
   for(const variant of ['V1.1.1','V2.1','V2.2'])for(const [name,a,b] of [['in',start,split],['holdout',split,end]])
     console.log(JSON.stringify({symbol,variant,period:name,...simulate(symbol,variant,a,b,source)}))
 }

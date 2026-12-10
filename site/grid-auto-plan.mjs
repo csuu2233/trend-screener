@@ -13,10 +13,10 @@ const entryZones={LONG:[.15,.55],SHORT:[.45,.85],NEUTRAL:[.30,.70]}
 const usable=(bars,min)=>Array.isArray(bars)&&bars.length>=min&&bars.every(b=>
   [b.high,b.low,b.close].every(positive)&&b.low<=b.close&&b.high>=b.close)
 
-function ranges(hourly,fourHour,lookbacks,price) {
+function ranges(hourly,fourHour,lookbacks,price,labels) {
   const candidates=lookbacks.filter(n=>hourly.length>=n).map(n=>{
     const window=hourly.slice(-n)
-    return [Math.min(...window.map(b=>b.low)),Math.max(...window.map(b=>b.high)),n+'根 1H 高低点']
+    return [Math.min(...window.map(b=>b.low)),Math.max(...window.map(b=>b.high)),n+'根 '+labels.environment+' 高低点']
   })
   if (usable(fourHour,5)) {
     let support,resistance
@@ -26,12 +26,12 @@ function ranges(hourly,fourHour,lookbacks,price) {
       if(resistance==null&&b.high>price&&adjacent.every(a=>a.high<b.high))resistance=b.high
       if(support!=null&&resistance!=null)break
     }
-    if(support!=null&&resistance!=null)candidates.push([support,resistance,'4H 双侧确认摆动点'])
+    if(support!=null&&resistance!=null)candidates.push([support,resistance,labels.range+' 双侧确认摆动点'])
   }
   return candidates
 }
 
-export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,spotPrice,exchangeRules,marketData,targetRules,currency='USDT',preferences={},account={},reversal=null,locationFilter=false,riskReference=false}) {
+export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quote,spotPrice,exchangeRules,marketData,targetRules,currency='USDT',preferences={},account={},reversal=null,locationFilter=false,riskReference=false,structureLevels,stopAtr,fundingReserve=0,labels={environment:'1H',trend:'4H',structure:'15m'}}) {
   const ruleFees=targetRules?{makerFee:targetRules.makerFee,takerFee:targetRules.takerFee}:null
   const config={...AUTO_PLAN_DEFAULTS,...Object.fromEntries(Object.entries(ruleFees??{}).filter(([,v])=>Number.isFinite(v)&&v>=0)),...preferences}
   const {capital,maxLossPct,riskRewardTarget}=config
@@ -62,8 +62,8 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   const fees=2*config.makerFee+2*config.slippageRate
   const closeCosts=2*(config.takerFee+config.slippageRate)
   const plans=[]
-  const candidates=reversal?[[reversal.lower,reversal.upper,'15m 阶段极值与确认时的 1H 目标']]:
-    ranges(bars,fourHour,config.rangeLookbacks,price)
+  const candidates=reversal?[[reversal.lower,reversal.upper,labels.structure+' 阶段极值与确认时的 '+labels.environment+' 目标']]:
+    ranges(bars,marketData?.range??fourHour,config.rangeLookbacks,price,{...labels,range:labels.range??labels.trend})
   let validRange=false
   for(const [support,resistance,source] of candidates) {
     const lower=gridPrice(support-(reversal?0:config.rangeBufferATR*atr),'down')
@@ -78,19 +78,28 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
     const trigger=buildTrigger({state,markPrice:price,lower,upper,tickSize,
       launchStatus:ready?'READY_FOR_REVIEW':'WAIT_PRICE',dataValid:true,theoretical,priceType:config.triggerType})
     if(trigger.mode==='WAIT')continue
-    const stops=priceStops({lower,upper,atr,tickSize,reference:stopReference,trigger:trigger.price,direction,buffer:config.stopBufferATR,theoretical})
+    const stops=priceStops({lower,upper,atr:stopAtr??atr,tickSize,reference:stopReference,trigger:trigger.price,direction,buffer:config.stopBufferATR,theoretical})
     if(reversal) {
       if(direction==='LONG')stops.top=upper
       else stops.bottom=lower
       stops.fields=direction==='LONG'?[['止盈',stops.top],['止损',stops.bottom]]:
         [['止盈',stops.bottom],['止损',stops.top]]
     }
+    if(structureLevels&&!reversal) {
+      if(positive(structureLevels.support)&&structureLevels.support<lower)
+        stops.bottom=Math.min(stops.bottom,gridPrice(structureLevels.support,'down'))
+      if(positive(structureLevels.resistance)&&structureLevels.resistance>upper)
+        stops.top=Math.max(stops.top,gridPrice(structureLevels.resistance,'up'))
+      stops.fields=direction==='LONG'?[['止盈',stops.top],['止损',stops.bottom]]:
+        direction==='SHORT'?[['止盈',stops.bottom],['止损',stops.top]]:
+          [['上方终止价',stops.top],['下方终止价',stops.bottom]]
+    }
     const stopsReady=stops.bottom<stopReference&&stops.top>stopReference
     if(![stops.bottom,stops.top].every(positive)||!(stops.bottom<(trigger.price??stopReference)&&stops.top>(trigger.price??stopReference))||
         (!locationFilter&&!stops.valid))continue
     const lowStress=stops.bottom-atr,highStress=stops.top+atr
     if(lowStress<=0)continue
-    const lossPerUnit=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+highStress*closeCosts
+    const lossPerUnit=Math.max(direction!=='SHORT'?upper-lowStress:0,direction!=='LONG'?highStress-lower:0)+highStress*(closeCosts+fundingReserve)
     for (const gridMode of ['GEOMETRIC','ARITHMETIC']) {
       for(let count=config.minGridCount;count<=config.maxGridCount;count++) {
         const levels=Array.from({length:count+1},(_,i)=>{
@@ -116,7 +125,7 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
           const investment=Math.ceil(orderQty*count*upper/leverage*100)/100
           const minimumInvestment=Math.ceil(minimum*count*upper/leverage*100)/100
           const riskOK=investment<=capital&&stressLoss<=budget
-          plans.push({...structure,leverage,investment,minimumInvestment,orderQty,stressLoss,riskOK})
+          plans.push({...structure,leverage,investment,minimumInvestment,orderQty,stressLoss,riskOK,fundingCost:orderQty*count*highStress*fundingReserve})
         }
       }
     }
@@ -140,7 +149,7 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   let status=!sized?'RULES_UNVERIFIED':best.riskOK?(best.ready?'READY_FOR_REVIEW':'WAIT_PRICE'):'RISK_REJECTED'
   if(accountRejected)status='RISK_REJECTED'
   const executable=!marketData&&futures&&status==='READY_FOR_REVIEW'
-  const recommendation={...best,direction,atr,market,currency,tickSize,theoretical,minQty,minNotional,makerFee:config.makerFee,takerFee:config.takerFee,slippageRate:config.slippageRate,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
+  const recommendation={...best,direction,atr,market,currency,tickSize,theoretical,fundingReserve,minQty,minNotional,makerFee:config.makerFee,takerFee:config.takerFee,slippageRate:config.slippageRate,marketLabel:futures?'永续合约':'现货参考 · 非合约执行方案'}
   const executionSettings={...EXECUTION_CONFIG,trigger:{...trigger,executable},mode,variants,stopType:config.stopType,
     priceBasis:futures?'FUTURES':'SPOT_CLOSE',capital}
   const riskFailures=[
@@ -155,7 +164,7 @@ export function generateAutoPlan({state,spotBars,futuresBars1h,futuresBars4h,quo
   return result(status,futures?reason:'非合约执行方案，仅供现货参考。'+reason,{
     marketSuitable:true,recommendation,executionSettings,riskEstimate:{
       passed:sized?status!=='RISK_REJECTED':null,capital,budget,minimumInvestment:best.minimumInvestment,
-      investment:best.investment,stressLoss:best.stressLoss,failures:riskFailures
+      investment:best.investment,stressLoss:best.stressLoss,fundingCost:best.fundingCost,failures:riskFailures
     },
     accountVerification:!futures?'待合约行情及币安账户复核':accountRejected?'手填条件未通过':
       verified?'手填条件通过，待币安最终确认':'待币安复核'

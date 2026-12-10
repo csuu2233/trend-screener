@@ -34,7 +34,7 @@ export function adx(bars, period=c.adxPeriod) {
     return p+n ? 100*Math.abs(p-n)/(p+n) : 0
   }))
 }
-function direction(fast,slow,df,ds) {
+export function direction(fast,slow,df,ds) {
   if (fast>slow && df>0 && ds>0) return 'BULL'
   if (fast<slow && df<0 && ds<0) return 'BEAR'
   return 'FLAT'
@@ -69,7 +69,7 @@ export function classifyGrid(m) {
   else if (now==='BULL' && strength<c.adxTrend) state='BULL_RANGE'
   else if (now==='BEAR' && strength<c.adxTrend) state='BEAR_RANGE'
   else if (now==='FLAT' && strength<c.adxRange && flat) state='SIDEWAYS'
-  return {state,checks,risks}
+  return {state,checks,risks,direction:now}
 }
 export function analyze(h,f) {
   if (Math.min(h.length,f.length)<c.minClosedCandles) throw Error('连续已收盘K线不足250根')

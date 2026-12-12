@@ -1,14 +1,14 @@
 {
   "ashare": {
     "ok": true,
-    "generated_at": "2026-12-11T03:50:36+00:00",
+    "generated_at": "2026-12-12T03:46:10+00:00",
     "covered": 2961,
     "universe": 3000,
     "matches": {
-      "hourly": 35,
-      "daily": 66,
-      "weekly": 235,
-      "monthly": 22
+      "hourly": 140,
+      "daily": 72,
+      "weekly": 158,
+      "monthly": 29
     }
   },
   "us": {

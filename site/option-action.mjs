@@ -1,6 +1,6 @@
-import {DAY,OPTION_CONFIG as defaults} from './option-engine.mjs?v=2.0'
-import {eventRisk,fresh,premium} from './option-plan.mjs?v=2.0'
-import {positive,optionPrice} from './option-score.mjs'
+import {DAY,OPTION_CONFIG as defaults} from './option-engine.mjs?v=2.1'
+import {eventRisk,fresh,premium} from './option-plan.mjs?v=2.1'
+import {positive,optionPrice} from './option-score.mjs?v=2.1'
 
 export {optionPrice}
 export function settlementLossETH(notional,strike,settlement) {
@@ -42,3 +42,4 @@ export function buildOptionAction({plan,optionChain=[],eventCalendar,serverTime,
     executionContracts:0,contract:current?o:staleContract,price:current?optionPrice(o,o.bid):null,current,
     depthLimited:contracts>(o?.bidSize??Infinity),income,estimatedCloseFee,target,exitConditions,nextAction}
 }
+

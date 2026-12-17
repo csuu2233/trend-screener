@@ -17,7 +17,7 @@
 .option-tools{display:flex;flex-wrap:wrap;gap:8px}
 .option-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;margin:12px 0}
 .option-inputs label{display:grid;gap:4px}
-.option-inputs input{width:100%;min-width:0;padding:7px;border:1px solid #ced9cf;border-radius:6px}
+.option-inputs :is(input,select){width:100%;min-width:0;padding:7px;border:1px solid #ced9cf;border-radius:6px}
 #optionResult article:first-child{grid-column:1/-1}
 .option-checks{list-style:none;padding:0}
 .option-checks li{border-bottom:1px solid #dbe4d7;padding:7px 0;font-size:13px}
@@ -26,3 +26,7 @@
 .option-checks [data-check=FAIL]{color:#a13d46}
 .option-checks :is([data-check=UNKNOWN],[data-check=NA]){color:#59665e}
 @media(max-width:760px){#optionResult{grid-template-columns:1fr}}
+
+
+#optionResult .option-section-title{grid-column:1/-1;margin:14px 0 0;padding:12px 0 4px;border-top:1px solid #bdccbf;font-size:18px}
+.option-jump{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}.option-jump a{color:#294637;font-weight:650;border:1px solid #bdccbf;border-radius:7px;padding:7px 10px;text-decoration:none}.option-jump a:hover,.option-jump a:focus-visible{background:#dce7dc;text-decoration:underline}

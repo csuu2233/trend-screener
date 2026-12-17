@@ -1,5 +1,5 @@
 import {marketClient} from './grid-market.mjs?v=eth-option-1'
-import {DAY,HOUR} from './option-engine.mjs'
+import {DAY,HOUR} from './option-engine.mjs?v=2.1'
 import {okxMarketClient} from './okx-market.mjs'
 import {deribitReferenceClient} from './deribit-reference.mjs'
 
@@ -77,14 +77,21 @@ export function optionClient(fetcher=fetch,now=Date.now) {
       error=>({deribitReference:null,deribitError:error.message}))
     return {...options,...fallback}
   }
+  // Fetch 15m separately: a short-cycle feed failure must not interrupt the regular strategy.
+  async function addQuarterly(core,source,read) {
+    try {
+      const short=await read([['15m',HOUR/4]])
+      return {...core,source,quarterlyBars:short.bars[0],quarterlyTime:short.serverTime}
+    } catch(error) {return {...core,source,quarterlyError:error.message}}
+  }
   async function trendCandles() {
     const frames=[['1d',DAY],['4h',4*HOUR],['1h',HOUR]]
     let primaryError
     if(now()>=spotRetryAt) {
-      try {return {...await spot.barsFor('ETHUSDT',frames),source:'Binance 现货'}}
+      try {return await addQuarterly(await spot.barsFor('ETHUSDT',frames),'Binance 现货',f=>spot.barsFor('ETHUSDT',f))}
       catch(error){primaryError=error.message;spotRetryAt=now()+60000}
     }
-    try {return await okxSpot.barsFor('ETH-USDT',frames)}
+    try {return await addQuarterly(await okxSpot.barsFor('ETH-USDT',frames),'OKX 现货',f=>okxSpot.barsFor('ETH-USDT',f))}
     catch(error){throw Error([primaryError&&'Binance '+primaryError,'OKX '+error.message].filter(Boolean).join('；'))}
   }
   return {get retryAt(){return 0},refreshQuotes:()=>withReference(false),async load(receive) {
@@ -97,8 +104,9 @@ export function optionClient(fetcher=fetch,now=Date.now) {
       calendar
     ])
     if(candles.error){receive('ETH',{candleError:'现货行情：'+candles.error,received:now(),eventCalendar,...options});return}
-    const {serverTime,source,bars:[dailyBars,fourHourBars,hourlyBars]}=candles.value
-    receive('ETH',{dailyBars,fourHourBars,hourlyBars,candleSource:source,candleTime:serverTime,
+    const {serverTime,source,bars:[dailyBars,fourHourBars,hourlyBars],quarterlyBars,quarterlyTime,quarterlyError}=candles.value
+    receive('ETH',{dailyBars,fourHourBars,hourlyBars,quarterlyBars,quarterlyTime,quarterlyError,candleSource:source,candleTime:serverTime,
       received:now(),eventCalendar,...options})
   }}
 }
+

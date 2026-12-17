@@ -1,5 +1,5 @@
-import {DAY,HOUR,OPTION_CONFIG,analyzeTrend} from './option-engine.mjs?v=2.0'
-import {positive,floorLots,optionPrice,check,scoreOpportunity} from './option-score.mjs'
+import {DAY,HOUR,OPTION_CONFIG,analyzeTrend} from './option-engine.mjs?v=2.1'
+import {positive,floorLots,optionPrice,check,scoreOpportunity} from './option-score.mjs?v=2.1'
 export const fresh=(ts,now,c=OPTION_CONFIG)=>Number.isFinite(ts)&&ts<=now+10000&&now-ts<=c.maxQuoteAgeMs
 export function premium(contractETH,bid,contracts,c=OPTION_CONFIG) {
   const notional=contracts*contractETH
@@ -45,7 +45,7 @@ export function riskPolicy(trend,calendar,now,expiry,c=OPTION_CONFIG) {
       'ADX连续上升且4H偏多，或均线上升并有1H反弹。','触发时上限 '+c.risingCap*100+'%。'),
     check('强跌后的止跌或反弹','风险',trend.state==='STRONG_BEAR'?Boolean(trend.rebound):'NA',
       trend.rebound?'1H反弹已确认':'1H反弹未确认','强跌须先确认反弹','强跌时沿用1H收盘回升确认。','未确认时暂停新增。'),
-    check('未来24小时事件','风险',immediate.nearby.length?false:immediate.covered?true:null,eventNames(immediate.nearby)||null,
+    check(c.shortCycle?'隔天持有期内重大事件':'未来24小时事件','风险',immediate.nearby.length?false:immediate.covered?true:null,eventNames(immediate.nearby)||null,
       '无已知重大事件','按核验日历判断。','有事件时等待公布后重评。'),
     check('到期前重大事件','风险',expiry==null?'NA':distant.length?false:term.covered?true:null,eventNames(distant)||null,
       '存续期间无已知重大事件','优先筛选事件前到期合约。','远期事件限制额度至 '+c.eventCap*100+'%，并下调 Delta 上限；日历缺失时仅观察。')
@@ -53,11 +53,11 @@ export function riskPolicy(trend,calendar,now,expiry,c=OPTION_CONFIG) {
   return {profile,cap,base,delta,dte:profile?.dte,halt,immediate,term,distant,conflict,rising,checks}
 }
 
-export function recommendCoveredCall(input) {
+export function recommendCoveredCall(input,{trendOverride,extraChecks=()=>[]}={}) {
   const {optionChain=[],indexPrice,indexTime,eventCalendar,serverTime,candleTime=serverTime,
     strategyETH,availableETH,marginOK,config:c=OPTION_CONFIG}=input
   const capital=strategyETH??c.strategyETH
-  const trend=analyzeTrend({...input,serverTime:candleTime},c)
+  const trend=trendOverride??analyzeTrend({...input,serverTime:candleTime},c)
   const indexOK=positive(indexPrice)&&fresh(indexTime,serverTime,c)
   const shortRisk=riskPolicy(trend,eventCalendar,serverTime,null,c)
   const expiries=new Map()
@@ -84,8 +84,9 @@ export function recommendCoveredCall(input) {
     const precision=positive(o.lotSize)&&positive(o.minSize)&&positive(o.contractETH)&&optionPrice(o,o.bid)!=null
     const gain=positive(o.bid)&&positive(o.contractETH)?premium(o.contractETH,o.bid,1,c):null
     const weekly=gain&&positive(dte)?gain.netPct*7/dte:null
+    const netAfterReservePct=gain&&positive(o.ask)?gain.netPct-100*premium(o.contractETH,o.ask,1,c).fee/o.contractETH:null
     const vol=statsFor(o.expiry)
-    const quality=scoreOpportunity({trend,price:indexOK?indexPrice:null,strike:o.strike,ratio:vol.ratio,spread,weekly},c)
+    const quality=scoreOpportunity({trend,price:indexOK?indexPrice:null,strike:o.strike,ratio:vol.ratio,spread,weekly,premiumPct:netAfterReservePct},c)
     const inDTE=!!risk.dte&&dte>=risk.dte[0]&&dte<=risk.dte[1]
     const inDelta=!!risk.delta&&o.delta>=risk.delta[0]-1e-12&&o.delta<=risk.delta[1]+1e-12
     const riskOK=inDTE&&inDelta&&!risk.halt
@@ -109,18 +110,19 @@ export function recommendCoveredCall(input) {
       ['实际账户保证金',marginOK===false?false:null,null,'OKX 账户保证金充足','公开行情无法核验保证金。']
     ].map(([name,pass,actual,required,why])=>check(name,'硬性',pass,actual,required,why,
       pass===false?'已确认失败，禁止执行。':pass==null?'待核验，暂不执行。':pass==='NA'?'无拟下单数量。':'通过本项检查。'))
-    const publicOK=hard.slice(0,8).every(item=>item.status==='PASS'||item.status==='NA')
+    const additional=extraChecks({o,trend,indexPrice:indexOK?indexPrice:null,vol,netAfterReservePct,risk})
+    const publicOK=[...hard.slice(0,8),...additional].every(item=>item.status==='PASS'||item.status==='NA')
     const failure=hard.some(item=>item.status==='FAIL')
-    const checks=[...hard,...risk.checks,
+    const checks=[...hard,...additional,...risk.checks,
 
       check('风险调整后的 Delta','风险',risk.delta?inDelta:null,finite(o.delta),risk.delta?.join('–'),'按趋势与事件调整。','超出范围仅观察。'),
       check('风险调整后的期限','风险',risk.dte?inDTE:null,finite(dte),risk.dte?risk.dte.join('–')+'天':'等待趋势','按趋势选择期限。','超出范围仅观察。'),...quality.checks]
-    return {...o,dte,...vol,spread,weekly,risk,quality,coverage,quantity,checks,riskOK,publicOK,failure,
+    return {...o,dte,...vol,spread,weekly,netAfterReservePct,risk,quality,coverage,quantity,checks,riskOK,publicOK,failure,
       observationOK:quoteOK&&greeksOK&&bookOK,
       eligible:publicOK&&!failure&&riskOK&&quantity>=o.minSize&&risk.term.covered&&quality.multiplier>0}
   }
   const all=optionChain.filter(o=>o.type==='C'&&o.expiry>serverTime).map(evaluate)
-  const order=(a,b)=>(b.quality.score??-1)-(a.quality.score??-1)||a.delta-b.delta||a.spread-b.spread||a.dte-b.dte||b.weekly-a.weekly
+  const order=(a,b)=>(b.quality.score??-1)-(a.quality.score??-1)||a.delta-b.delta||a.spread-b.spread||a.dte-b.dte||(c.shortCycle?b.netAfterReservePct-a.netAfterReservePct:b.weekly-a.weekly)
   const eligible=all.filter(o=>o.eligible)
   const beforeEvent=eligible.filter(o=>!o.risk.distant.length)
   const selected=(beforeEvent.length?beforeEvent:eligible).sort(order)[0]
@@ -150,3 +152,4 @@ export function recommendCoveredCall(input) {
   if(observation.quality.multiplier===0)return result('WAIT_CONTRACT','综合评分低于50分，等待更好的机会。')
   return result('WAIT_CONTRACT','没有满足风险额度和最小下单量的合约。')
 }
+

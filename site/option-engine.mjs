@@ -1,7 +1,7 @@
 import {ema, adx, smooth} from './grid-engine.mjs'
 
 export const OPTION_CONFIG=Object.freeze({
-  version:'2.0',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
+  version:'2.1',emaFast:20,emaSlow:50,adxPeriod:14,adxWeak:20,adxStrong:25,
   slopeLookback:3,flatThresholdPct:.20,atrPeriod:14,resistanceLookback:48,
   resistanceBufferATR:.5,nearResistanceATR:1,breakoutLookback:20,
   hvPeriod:20,annualizationDays:365,minIVHVRatio:1,preferredIVHVRatio:1.1,
@@ -45,7 +45,7 @@ export function hv(bars,c=OPTION_CONFIG) {
   const mean=returns.reduce((s,v)=>s+v,0)/returns.length
   return Math.sqrt(returns.reduce((s,v)=>s+(v-mean)**2,0)/(returns.length-1)*c.annualizationDays)
 }
-function validBars(bars,step,now,c) {
+export function validBars(bars,step,now,c) {
   return Array.isArray(bars)&&bars.length>=c.minBars&&bars.at(-1).end>=Math.floor((now-c.barGraceMs)/step)*step-1&&
     bars.every((b,i)=>Number.isSafeInteger(b.end)&&(b.end+1)%step===0&&b.end<now&&
       (!i||b.end===bars[i-1].end+step)&&[b.close,b.high,b.low].every(positive)&&b.low<=b.close&&b.high>=b.close)
@@ -71,3 +71,4 @@ export function analyzeTrend({dailyBars,fourHourBars,hourlyBars,serverTime},c=OP
   return {state,daily,four,adx:strength,adxHistory,atr,hv:historicalVol,support,
     resistance:Number.isFinite(resistance)?resistance:null,up,down,rebound:hour.close>prior.close}
 }
+

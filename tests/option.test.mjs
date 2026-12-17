@@ -95,12 +95,34 @@ test('OKX restriction preserves Binance trend data using one request per interva
     const u=new URL(target);paths.push(u.pathname)
     if(u.hostname==='www.okx.com')return new Response('',{status:451})
     if(u.pathname.endsWith('/time'))return Response.json({serverTime:now})
-    const step={'1d':DAY,'4h':4*HOUR,'1h':HOUR}[u.searchParams.get('interval')]
+    const step={'1d':DAY,'4h':4*HOUR,'1h':HOUR,'15m':HOUR/4}[u.searchParams.get('interval')]
     return Response.json(bars(step).map(b=>[b.end-step+1,b.open,b.high,b.low,b.close,0,b.end]))
   },()=>now)
   await client.load((key,output)=>{
     assert.equal(key,'ETH');assert.match(output.optionError,/451/)
     assert.equal(output.dailyBars.length,250);assert.equal(output.optionChain,undefined)
   })
-  assert.equal(paths.filter(p=>p==='/api/v3/klines').length,3)
+  assert.equal(paths.filter(p=>p==='/api/v3/klines').length,4)
+})
+
+test('15m feed failure is isolated and does not switch the core candle source',async()=>{
+  const requests=[]
+  const client=optionClient(async target=>{
+    if(target==='./events.json')return Response.json(calendar)
+    const u=new URL(target);requests.push(u)
+    if(u.hostname!=='data-api.binance.vision')return new Response('',{status:503})
+    if(u.pathname.endsWith('/time'))return Response.json({serverTime:now})
+    const frame=u.searchParams.get('interval')
+    if(frame==='15m')return new Response('',{status:503})
+    const step={'1d':DAY,'4h':4*HOUR,'1h':HOUR}[frame]
+    return Response.json(bars(step).map(b=>[b.end-step+1,b.open,b.high,b.low,b.close,0,b.end]))
+  },()=>now)
+  await client.load((_,output)=>{
+    assert.equal(output.candleSource,'Binance 现货')
+    assert.equal(output.dailyBars.length,250)
+    assert.equal(output.hourlyBars.length,250)
+    assert.equal(output.quarterlyBars,undefined)
+    assert.match(output.quarterlyError,/503/)
+  })
+  assert.equal(requests.filter(u=>u.hostname==='data-api.binance.vision'&&u.pathname.endsWith('/klines')).length,4)
 })

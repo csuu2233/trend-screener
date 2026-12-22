@@ -13,12 +13,12 @@
   },
   "us": {
     "ok": true,
-    "generated_at": "2026-12-19T01:30:49+00:00",
+    "generated_at": "2026-12-22T03:27:09+00:00",
     "covered": 30,
     "universe": 30,
     "matches": {
-      "hourly": 0,
-      "daily": 0,
+      "hourly": 5,
+      "daily": 3,
       "weekly": 0,
       "monthly": 0
     }

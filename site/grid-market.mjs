@@ -1,5 +1,5 @@
 import {GRID_CONFIG as c, analyze} from './grid-engine.mjs'
-import {FRAME_MS,gridModeConfig,requestFrames} from './grid-periods.mjs'
+import {FRAME_MS,gridModeConfig,requestFrames} from './grid-periods.mjs?v=3.1'
 const base='https://data-api.binance.vision/api/v3'
 export const hour=3600000
 export function closed(rows, step, cutoff, grace=c.ingestionGraceMs) {
@@ -73,7 +73,7 @@ export function marketClient(fetcher=fetch,now=Date.now,timeout=12000,{quarterly
   }}
 }
 export function refreshControl({client,visible,paint,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
-  symbols=c.symbols,interval=c.refreshIntervalMs,atBoundary=0,grace=c.ingestionGraceMs,loadOptions=()=>({})}) {
+  symbols=c.symbols,interval=c.refreshIntervalMs,atBoundary=0,pollMs=0,grace=c.ingestionGraceMs,loadOptions=()=>({})}) {
   const rows={}, info={busy:false,requested:0,next:0}
   let active=false,timer,lastFull=0,updateRequested=false
   function update(symbol,result) {
@@ -89,7 +89,9 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
     const buffer=typeof grace==='function'?grace():grace
     const lastBoundary=boundary?Math.floor((now()-buffer)/boundary)*boundary+buffer:0
     const partialAt=boundary?(info.requested<lastBoundary?lastBoundary:lastBoundary+boundary):Infinity
-    info.next=Math.max(client.retryAt||0,Math.min(fullAt,partialAt))
+    const cadence=typeof pollMs==='function'?pollMs():pollMs
+    const pollAt=cadence>0?Math.max(info.requested+cadence,(info.finished??0)+1000):Infinity
+    info.next=Math.max(client.retryAt||0,Math.min(fullAt,partialAt,pollAt))
     timer=schedule(()=>refresh(lastFull+interval<=now()+1000),Math.max(0,info.next-now()))
     paint(rows,info)
   }
@@ -101,6 +103,7 @@ export function refreshControl({client,visible,paint,now=Date.now,schedule=setTi
     if(full)lastFull=info.requested
     try {await client.load(update,{full,...loadOptions()})} catch(e){for(const symbol of symbols) update(symbol,{error:e.message})}
     finally {
+      info.finished=now()
       info.busy=false
       if(updateRequested){updateRequested=false;void refresh(false)}
       paint(rows,info);arm()

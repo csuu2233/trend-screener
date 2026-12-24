@@ -2,10 +2,11 @@ import {analyze,direction,ema,GRID_CONFIG as config} from './grid-engine.mjs?v=3
 import {generateAutoPlan,AUTO_PLAN_DEFAULTS as defaults} from './grid-auto-plan.mjs?v=3.0'
 import {indicators,reversalSignals,reversalRange,structureLevels,REVERSAL_CONFIG as r} from './grid-reversal.mjs?v=3.0'
 
+import {intradaySignal,entryTrigger} from './grid-intraday.mjs?v=3.1'
 import {buildTrigger} from './grid-plan.mjs?v=2.1'
 import {GRID_SELECTION,selectGridStrategy,reversalPayoff} from './grid-strategy-selector.mjs'
 import {generateTheoreticalGrid} from './grid-theoretical-plan.mjs'
-import {FRAME_MS,gridModeConfig,requiredFrames,frameLabel} from './grid-periods.mjs'
+import {FRAME_MS,gridModeConfig,requiredFrames,frameLabel} from './grid-periods.mjs?v=3.1'
 import {fundingProjection} from './grid-funding.mjs'
 import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 
@@ -52,18 +53,20 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
   targetSymbol=TARGET_SYMBOLS.includes(targetSymbol)&&targetSymbol.slice(0,-4)===baseSymbol.slice(0,-4)?targetSymbol:baseSymbol
   const currency=targetSymbol.slice(-4), targetExchange='Binance'
   const asMoney=value=>Number.isFinite(value)?fmt(value)+' '+currency:'—'
-  const mode=gridModeConfig(modeId), short=mode.id==='short'
+  const mode=gridModeConfig(modeId), intraday=mode.id==='intraday', short=mode.id==='short'||intraday
   const frames=requiredFrames(mode)
   const labels=Object.fromEntries(['trend','environment','structure','range'].map(key=>[key,frameLabel(mode[key])]))
   const labelsFor=text=>typeof text==='string'?text.replace(/4H|1H|15m/g,word=>
     ({'4H':labels.trend,'1H':labels.environment,'15m':labels.structure})[word]):text
-  const current=q=>q?.expiresAt>now&&positive(q.markPrice)
+  const current=q=>q?.expiresAt>now&&positive(q.markPrice)&&(!intraday||
+    Number.isFinite(q.at)&&q.at<=now+10000&&now-q.at<mode.quoteAgeMs&&
+    (!Number.isFinite(q.oldestAt)||now-q.oldestAt<mode.quoteAgeMs))
   const alt=row.reference
   const sources=[
     {name:'Binance 永续',frames:row.futuresCandles??{'1h':row.futuresBars1h,'4h':row.futuresBars4h,'15m':row.futuresBars15m},quote:row.quote,kind:'PERPETUAL'},
     {name:'OKX 永续',frames:alt?.candles??{'1h':alt?.hourly,'4h':alt?.fourHour,'15m':alt?.quarterly},quote:alt,kind:'PERPETUAL'},
     {name:row.spotSource??'Binance 现货',frames:row.spotCandles??{'1h':row.spotHourly,'4h':row.spotFourHour,'15m':row.spotQuarterly},kind:'SPOT',
-      quote:{markPrice:row.spotQuote?.price,lastPrice:row.spotQuote?.price,expiresAt:row.spotQuote?.expiresAt}}
+      quote:{markPrice:row.spotQuote?.price,lastPrice:row.spotQuote?.price,at:row.at,expiresAt:row.spotQuote?.expiresAt}}
   ].map(source=>{
     const bars=frames.map(frame=>validBars(source.frames[frame],FRAME_MS[frame],now,mode.ingestionGraceMs)?source.frames[frame]:null)
     const live=current(source.quote)
@@ -84,13 +87,13 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
   const s=h&&q?reversalSignals(h,q,{ratio:FRAME_MS[mode.environment]/FRAME_MS[mode.structure],
     window:mode.reversalWindow,expiryMs:mode.reverseHours*FRAME_MS['1h'],atrPeriod:mode.atrPeriod}):null
   const backgroundBars=mode.background&&source?.frames[mode.background]
-  const bg=validBars(backgroundBars,FRAME_MS['4h'],now,mode.ingestionGraceMs)?
+  const bg=validBars(backgroundBars,FRAME_MS[mode.background],now,mode.ingestionGraceMs)?
     [ema(backgroundBars.map(b=>b.close),20),ema(backgroundBars.map(b=>b.close),50)]:null
   const background=bg?direction(bg[0].at(-1),bg[1].at(-1),bg[0].at(-1)-bg[0].at(-4),bg[1].at(-1)-bg[1].at(-4)):null
   const moves=short&&q?q.slice(-mode.noiseBars-1).slice(1).map((b,i)=>Math.sign(b.close-q[q.length-mode.noiseBars-1+i].close)).filter(Boolean):[]
   const noise=moves.length>2?moves.slice(1).filter((move,i)=>move!==moves[i]).length/(moves.length-1):null
   const noisy=noise!=null&&noise>=mode.noiseThreshold
-  const costPreferences={...preferences,atrPeriod:mode.atrPeriod,rangeLookbacks:mode.lookbacks,
+  const costPreferences={...(intraday?{minGridCount:2}:{}),...preferences,atrPeriod:mode.atrPeriod,rangeLookbacks:mode.lookbacks,
     targetSpacingATR:mode.targetSpacing,minSpacingATR:mode.minSpacing,maxSpacingATR:mode.maxSpacing,
     maxGridCount:Math.min(preferences.maxGridCount??mode.maxGridCount,mode.maxGridCount)}
   if(short)costPreferences.slippageRate=Math.max(preferences.slippageRate??0,mode.slippageFloor)
@@ -151,12 +154,14 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
   const latestShock=s?.latestShock
   const sustained=variant!=='A'&&latestShock?.count>=GRID_SELECTION.sustainedShockBars
   const strong=['STRONG_BULL','STRONG_BEAR'].includes(state)||base?.state==='STRONG_TREND'
+  const pulse=intraday&&analyzable&&source.live?intradaySignal(q,h,price):null
   const marketRisk={level:!valid?'待核验':strong||sustained?'高':signal?'观察':'常规',
     reason:!valid?(row.error||row.quarterError||row.futuresBarsError||row.referenceError||
             '缺少可核验的当前价格或近期15m收盘价，请刷新三路行情。'):
       !analyzable?'部分周期K线缺失，使用'+(source.live?'已核验报价':source.pricePeriod+'收盘价')+'生成理论方案。':
       source.kind==='PERPETUAL'&&!source.live?'永续报价已过期，按有效15m收盘价生成参考。':
       rulesEntry?.unavailable?'币安目标合约当前不可用，暂停启动。':
+      pulse?.confirmed?pulse.message:
       strong?'ADX持续上升且处于强趋势环境，等待强度回落并形成有效震荡。':
       sustained?'连续15m异常波动仍在持续，等待波动降温后刷新复核。':null}
   const toCheck=(raw,direction)=>{
@@ -281,7 +286,7 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
   if(valid&&latestShock&&!sustained&&!ready)next+=' 当前出现'+(latestShock.side===1?'快速下跌':'快速上涨')+'，等待下一根完整15m K线确认。'
   if(valid&&riskLevel==='EXTREME'&&extremeBudget)next+=' 估算投入或压力损失超过预算的两倍。'
   if(valid&&noisy)next+=' 结构周期涨跌方向交替过多，等待噪声回落。'
-  if(valid&&backgroundConflict)next+=' 4H方向与当前方案相反，额外观察背景风险。'
+  if(valid&&backgroundConflict)next+=' 较高周期方向与当前方案相反，额外观察背景风险。'
   if(valid&&short)next+=' 已运行的网格须人工复核，刷新只更新参考参数。'
   const ended=fourHourReversed&&signal?{...signal,endedAt:f.at(-1).end,invalidatedAt:f.at(-1).end,confirmedAt:signal.confirmed.at,endReason:'TREND_CHANGED'}:s?.completed
   const regime=({BULL_RANGE:'震荡偏多',BEAR_RANGE:'震荡偏空',SIDEWAYS:'横盘震荡',STRONG_BULL:'强势上涨',
@@ -348,16 +353,40 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
     marketRisk.reason?'SAFETY_PAUSED':!rec?'NOT_SUITABLE':
     recheckFailed?'REASSESS_REQUIRED':riskFailed?'RISK_FAILED':!verifiedRules?'RULES_UNVERIFIED':
     fallbackUsed||!fundingKnown?'REFERENCE_ONLY':!ready?'WAIT_PRICE':!directlyComparable?'REFERENCE_ONLY':'ACCOUNT_REVIEW'
-  const plannedTrigger=rec&&!ready&&candidate.executionSettings.trigger.mode==='IMMEDIATE'?
+  const legacyTrigger=rec&&!ready&&candidate.executionSettings.trigger.mode==='IMMEDIATE'?
     buildTrigger({state:chosenState,markPrice:targetPrice??price,lower:rec.lower,upper:rec.upper,
       tickSize:rec.tickSize,theoretical:rec.theoretical,launchStatus:'WAIT_PRICE',dataValid:true}):
     review?.boundaryReady&&review.trigger.mode!=='WAIT'&&(ready||review?.trigger.mode==='WAIT_PRICE')?
       review.trigger:candidate?.executionSettings.trigger
-  const startupAdvice=executionStatus==='ACCOUNT_REVIEW'?'价格与预算通过，确认币安账户后再考虑启动':'不建议立即启动'
-  const referencePlan=valid&&rec?{...candidate,executionSettings:{...candidate.executionSettings,
+  const plannedTrigger=intraday&&rec?entryTrigger(rec,targetPrice??price,{
+    immediate:executionStatus==='ACCOUNT_REVIEW',
+    waiting:executionStatus==='WAIT_PRICE'&&directlyComparable&&selection.priority==='P3'&&
+      !fallbackUsed&&!latestShock&&!noisy&&review?.boundaryReady&&review.budgetPass===true&&risk?.passed===true
+  }):legacyTrigger
+  if(intraday&&rec) {
+    if(plannedTrigger.mode==='WAIT'){
+      disposition='仅参考 · 暂不设触发'
+      action=marketRisk.reason?pause:'等待重新评估'
+      next=plannedTrigger.reason+' '+(marketRisk.reason??'')+' '+(risk?.failures.join('。')??'')
+    } else if(plannedTrigger.mode==='WAIT_PRICE') {
+      next='标记价'+(plannedTrigger.direction==='DOWN'?'回落':'回升')+'到 '+asMoney(plannedTrigger.price)+' 后重新核对趋势、预算与账户。'
+    }
+    if(review)review.trigger=plannedTrigger
+    if(!directlyComparable&&source?.live)next='仅按行情源估算区间，请用币安目标合约标记价复核。'+next
+    if(!source?.live)next='报价失效，仅保留收盘价参考。等待行情更新。'
+    const entry=checklist[2][1].find(item=>item.name==='币安入场位置与触发')
+    if(entry)entry.actualValue=review?pct(review.position)+' · '+(plannedTrigger.price?asMoney(plannedTrigger.price):plannedTrigger.mode==='WAIT'?'暂缓设置':'无需触发'):'待核验'
+  }
+  const startupAdvice=intraday&&plannedTrigger?.mode==='WAIT_PRICE'?'等待标记价进入有效区，到价复核':executionStatus==='ACCOUNT_REVIEW'?'价格与预算通过，确认币安账户后再考虑启动':'不建议立即启动'
+  if(intraday){
+    const item=checklist[1][1].find(x=>x.name==='策略启动候选')
+    item.actualValue=disposition
+    item.status=executionStatus==='ACCOUNT_REVIEW'?'PASS':!valid?'UNKNOWN':'FAIL'
+  }
+  const referencePlan=valid&&rec?{...candidate,...(intraday?{recommendation:{...rec,trigger:plannedTrigger}}:{}),executionSettings:{...candidate.executionSettings,
     trigger:{...plannedTrigger,executable:false}}}:null
   if(short){
-    checklist[0][1].push(check('4H趋势背景',background?'PASS':'UNKNOWN',
+    checklist[0][1].push(check((intraday?'1H':'4H')+'趋势背景',background?'PASS':'UNKNOWN',
       ({BULL:'偏多',BEAR:'偏空',FLAT:'中性'})[background]??'待核验','仅提示较高周期方向','参与风险观察','不作为普通候选的否决条件'))
     checklist[0][1].push(check('结构噪声',safeCheck(noise,!noisy),pct(noise),'< '+pct(mode.noiseThreshold),
       '相邻非零涨跌方向反复切换','过高时保留参数并暂缓启动'))
@@ -367,11 +396,15 @@ export function gridDecision(row,{now=Date.now(),unavailable=false,variant='V3.0
   }
   const runtime=useReversal?'最长 '+mode.reverseHours+' 小时':mode.trendReviewHours?
     mode.trendReviewHours+' 小时后重新评估':'按趋势持续复核'
-  return {action:labelsFor(action),disposition,next:labelsFor(next),mode,labels,background,noise,funding,runtime,riskRewardTarget:original.riskRewardTarget,regime,marketSource,targetExchange,targetSymbol,rulesSource,strategyStatus,
-    entryStatus:finalDecision.entryStatus,executionStatus,finalDecision,planTier,riskLevel,riskRating,startupAdvice,marketRisk,trendPlan,reversalPlan,referencePlan,ended,
+  if(intraday&&pulse)checklist[0][1].push(check('日内突破',pulse.confirmed?'FAIL':pulse.warning?'UNKNOWN':'PASS',
+    pulse.message,'两次同向收盘或5分钟收盘确认','一次越界仅预警，连续确认后暂停新网格','强趋势和止损独立生效'))
+  const shownTrend={...trendPlan,reason:labelsFor(trendPlan.reason)}
+  const shownReversal={...reversalPlan,reason:labelsFor(reversalPlan.reason)}
+  return {pulse,quotedAt:source?.live?(source.quote.oldestAt??source.quote.at):null,action:labelsFor(action),disposition,next:labelsFor(next),mode,labels,background,noise,funding,runtime,riskRewardTarget:original.riskRewardTarget,regime,marketSource,targetExchange,targetSymbol,rulesSource,strategyStatus,
+    entryStatus:finalDecision.entryStatus,executionStatus,finalDecision:{...finalDecision,reason:labelsFor(finalDecision.reason)},planTier,riskLevel,riskRating,startupAdvice,marketRisk,trendPlan:shownTrend,reversalPlan:shownReversal,referencePlan,ended,
     targetPrice,targetPriceSource,priceDiff,review,currency,price,trend,shock,over,position:pos,chasing,rangeHint,
     checklist:checklist.map(([title,items])=>[title,items.map(item=>
-      item.name==='4H趋势背景'||item.name==='结构噪声'||item.name==='资金费估算'?item:
+      item.name.endsWith('趋势背景')||item.name==='结构噪声'||item.name==='资金费估算'?item:
         Object.fromEntries(Object.entries(item).map(([key,value])=>[key,labelsFor(value)])))]),
     variant,signal,activeExit,observation:obs,minReversalPayoff:GRID_SELECTION.minReversalPayoff,
     spotLive,

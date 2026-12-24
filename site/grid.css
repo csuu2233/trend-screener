@@ -46,3 +46,10 @@
 .grid-card [data-risk="LOW"] {color:#237047}
 .grid-card [data-risk="MEDIUM"] {color:#79541c}
 .grid-card [data-risk="HIGH"],.grid-card [data-risk="EXTREME"] {color:#a33635}
+
+.grid-pulse,.grid-watch{margin:12px 0;padding:10px 13px;border-left:3px solid #28714b;background:#eff6f0;border-radius:6px;font-size:14px}
+.grid-card [data-alert=warn]{background:#fff5df;border-color:#a25519;color:#78430f}
+.grid-card [data-alert=stop]{background:#fff1ef;border-color:#aa3542;color:#8c2731}
+.grid-watch p{margin:5px 0;font-weight:600}
+.grid-pulse button,.grid-watch button{background:white;color:#244b39;border:1px solid #aab6a7;border-radius:6px;padding:7px 11px;margin-top:8px;cursor:pointer}
+.grid-recommendation dd{overflow-wrap:anywhere}

@@ -1,6 +1,6 @@
 import {positive} from './grid-risk.mjs'
-import {closed} from './grid-market.mjs?v=3.0'
-import {FRAME_MS,gridModeConfig,requestFrames,requiredFrames} from './grid-periods.mjs'
+import {closed} from './grid-market.mjs?v=3.1'
+import {FRAME_MS,gridModeConfig,requestFrames,requiredFrames} from './grid-periods.mjs?v=3.1'
 import {TARGET_SYMBOLS} from './grid-binance-rules.mjs'
 const base='https://fapi.binance.com'
 export const quoteMaxAge=2*60*1000
@@ -13,7 +13,7 @@ export function validatedQuote(last,mark,tickSize,now,requireTick=true) {
   if (!times.every(t=>Number.isSafeInteger(t)&&t<=now+10000&&now-t<quoteMaxAge))
     throw Error('合约报价过期或时间异常')
   const funding=mark.lastFundingRate==null||mark.lastFundingRate===''?NaN:Number(mark.lastFundingRate)
-  return {lastPrice,markPrice,tickSize,funding,nextFundingAt:Number(mark.nextFundingTime),expiresAt:Math.min(...times)+quoteMaxAge,at:Math.max(...times)}
+  return {lastPrice,markPrice,tickSize,funding,nextFundingAt:Number(mark.nextFundingTime),oldestAt:Math.min(...times),expiresAt:Math.min(...times)+quoteMaxAge,at:Math.max(...times)}
 }
 
 export function instrumentRules(contract) {
@@ -63,7 +63,11 @@ export function futuresClient(fetcher=fetch, now=Date.now, includeBars=false,inc
     const quotes=Object.fromEntries(TARGET_SYMBOLS.flatMap(symbol=>{
       if(contracts.find(item=>item.symbol===symbol&&item.status!=='TRADING'))return []
       const tick=rules?.[symbol]?.tickSize
-      try{return [[symbol,validatedQuote(lastBySymbol.get(symbol),marksBySymbol.get(symbol),tick,now(),false)]]}
+      try{
+        const quote=validatedQuote(lastBySymbol.get(symbol),marksBySymbol.get(symbol),tick,now(),false)
+        if(mode==='intraday'&&now()-quote.oldestAt>=gridModeConfig(mode).quoteAgeMs)return []
+        return [[symbol,quote]]
+      }
       catch{return []}
     }))
     return Object.fromEntries(await Promise.all(symbols.map(async symbol=>{

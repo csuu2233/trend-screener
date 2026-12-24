@@ -1,8 +1,8 @@
-import {closed,hour} from './grid-market.mjs?v=3.0'
-import {FRAME_MS,gridModeConfig,requestFrames} from './grid-periods.mjs'
+import {closed,hour} from './grid-market.mjs?v=3.1'
+import {FRAME_MS,gridModeConfig,requestFrames} from './grid-periods.mjs?v=3.1'
 
 const base='https://www.okx.com/api/v5/'
-const labels={'5m':'5m','15m':'15m','1h':'1H','4h':'4H','1d':'1Dutc'}
+const labels={'1m':'1m','5m':'5m','15m':'15m','1h':'1H','4h':'4H','1d':'1Dutc'}
 const intervals=[['1h',hour],['4h',4*hour],['15m',hour/4]]
 const ttl=120000
 const positive=x=>Number.isFinite(x)&&x>0
@@ -78,7 +78,7 @@ export function okxMarketClient(fetcher=fetch,now=Date.now) {
           throw Error('OKX 永续最新价或标记价缺失、过期')
         const quote={instId,markPrice,lastPrice,expiresAt:Math.min(...times)+ttl,at:Math.min(...times)}
         try {
-          const funding=mode==='short'?request('public/funding-rate',{instId}).then(([r])=>{
+          const funding=mode==='short'||mode==='intraday'?request('public/funding-rate',{instId}).then(([r])=>{
             const nextFundingAt=Number(r?.fundingTime)
             const interval=Number(r?.nextFundingTime)-nextFundingAt
             return {funding:r?.fundingRate?Number(r.fundingRate):NaN,nextFundingAt,fundingInterval:interval}

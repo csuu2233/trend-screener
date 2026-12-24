@@ -23,7 +23,7 @@ export function recommendationFields(plan) {
   if (r.direction==='NEUTRAL') exits.reverse()
   const fields=[['网格方向',directionNames[r.direction]],['最低价格',price(r.lower)],['最高价格',price(r.upper)],
     ['网格数量',String(r.count)],['网格模式',r.gridMode==='ARITHMETIC'?'等差':'等比'],
-    ...exits,['网格触发',waiting?'是':'否']]
+    ...exits,['网格触发',waiting?'是':settings.trigger.mode==='WAIT'?'暂不设置':'否']]
   if (waiting) fields.push(['触发价格',price(settings.trigger.price)])
   return fields
 }
@@ -70,7 +70,11 @@ export function executionReference(decision) {
     ['单格净收益',Number.isFinite(r.net)?displayNumber(Math.round(r.net*10000)/10000)+'%':'待核验'],
     ['估算最大压力损失',money(decision.review?.stressLoss??risk.stressLoss)],
     ['估算最低投入金额',money(risk.minimumInvestment)],['风险预算',money(risk.budget)])
-  if(decision.mode?.id==='short')fields.push(
+  if(decision.mode?.id==='intraday'){
+    fields.push(['日内状态',decision.startupAdvice],['报价时间（北京时间）',decision.quotedAt?new Date(decision.quotedAt+28800000).toISOString().slice(0,19).replace('T',' '):'待核验'])
+    if(plan.executionSettings.trigger.mode==='WAIT_PRICE')fields.push(['触发依据','标记价格 · '+(plan.executionSettings.trigger.direction==='UP'?'回升':'回落')+'到价复核，3分钟未触发须手动重评'])
+  }
+  if(['short','intraday'].includes(decision.mode?.id))fields.push(
     ['资金费压力预留',decision.funding?.rate==null?'待核验':money(risk.fundingCost)],
     ['资金费参考',decision.funding?.rate==null?'目标费率待核验':
       displayNumber(Math.round(decision.funding.rate*1000000)/10000)+'% · '+decision.funding.periods+'期 · '+decision.funding.source+
@@ -83,7 +87,7 @@ export function executionReference(decision) {
   if(plan.executionSettings.trigger.mode!=='WAIT_PRICE')fields.push(['触发价格','不适用'])
   const explanation='区间依据 '+r.source+'。'+(r.theoretical?'价格为理论值，精度及资金待核验。':'价格已按目标永续步长计算。')+
     (plan.executionSettings.trigger.mode==='WAIT_PRICE'?'触发价格到位后重新确认趋势和风险。':'')
-  const notes=[source,conclusion,explanation,...risk.failures]
+  const notes=[source,conclusion,explanation,...(decision.mode?.id==='intraday'?[plan.executionSettings.trigger.reason,'仅当前快照，页面不会修改币安委托。']:[]),...risk.failures]
   const riskNames=new Set(['每格订单数量','估算保证金','建议杠杆','单格净收益','估算最大压力损失','估算最低投入金额','风险预算','资金费压力预留','资金费参考'])
   const riskFields=fields.filter(([label])=>riskNames.has(label))
   return {fields:fields.filter(([label])=>!riskNames.has(label)),riskFields,notes,tier,exits,text:[decision.targetSymbol+' · '+tier,
@@ -104,7 +108,7 @@ export function renderExecution(root,decision,riskOpen=root.querySelector('detai
   const details=fields=>'<dl class="grid-recommendation">'+fields.map(([label,value])=>
     '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
   result.innerHTML='<p><strong>'+esc(reference.tier)+'</strong><br><small>'+esc(source)+'</small></p>'+details(reference.fields)+
-    (reference.exits?'<details><summary>PNL 与 ROI 退出参考</summary>'+details(reference.exits.fields)+
+    (reference.exits?'<details data-part="exits"><summary>PNL 与 ROI 退出参考</summary>'+details(reference.exits.fields)+
       '<small>'+esc(reference.exits.note)+'</small></details>':'')+
      '<details data-part="risk" '+(riskOpen?'open':'')+'><summary>资金风险明细</summary>'+details(reference.riskFields)+
     [conclusion,...notes].map(note=>'<small>'+esc(note)+'</small>').join('')+'</details>'

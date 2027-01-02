@@ -25,13 +25,13 @@
   },
   "crypto": {
     "ok": true,
-    "generated_at": "2027-01-01T07:12:26+00:00",
+    "generated_at": "2027-01-02T06:43:42+00:00",
     "covered": 60,
     "universe": 60,
     "matches": {
-      "hourly": 8,
-      "daily": 1,
-      "weekly": 2,
+      "hourly": 0,
+      "daily": 0,
+      "weekly": 0,
       "monthly": 1
     }
   }
